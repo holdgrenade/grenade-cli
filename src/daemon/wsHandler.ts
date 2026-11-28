@@ -21,7 +21,7 @@ import type { ConnectorsFrame, PlanLimit, VoiceFrame } from "@grenade/protocol";
 import { VoiceError, type MintedToken } from "../voice/voiceProvider.js";
 import { CANVAS_SUBSCRIPTIONS_MAX, type CanvasFrame, type CanvasInfo } from "@grenade/protocol";
 import { CanvasError, type CanvasPick, type CanvasReply } from "../canvas/canvasService.js";
-import { boardTooLarge } from "../canvas/boardListing.js";
+import { boardTooLarge, canvasFileTooLarge } from "../canvas/boardListing.js";
 import type { PublishedLink, PublishExpiry, PublishScope } from "@grenade/protocol";
 import { PublishError } from "../publish/publisher.js";
 import type { CommentsFrame } from "@grenade/protocol";
@@ -161,6 +161,8 @@ export interface CanvasPort {
   canvases(cwd: string, group: string): Promise<{ folder: string; canvases: CanvasInfo[] }>;
   list(pick: CanvasPick): Promise<CanvasReply>;
   board(pick: CanvasPick, file: string): Promise<{ html: string; modified: string; bytes: number }>;
+  /** Another file of the canvas a board names (`canvas.file`). */
+  file(pick: CanvasPick, file: string): Promise<{ data: Buffer; mime: string; modified: string; bytes: number }>;
   watch(pick: CanvasPick, onChange: (reply: CanvasReply) => void): Promise<{ reply: CanvasReply; stop: () => void }>;
 }
 
@@ -455,7 +457,7 @@ export class Connection {
       await this.dispatch(frame);
     } catch (e) {
       // An `input` (or a canvas request, or an `attachment`) with an id gets its id back, so the phone knows which one did not arrive.
-      const id = frame.type === "input" || frame.type === "attachment" || frame.type === "activity.text" || frame.type === "canvases" || frame.type === "canvas" || frame.type === "canvas.subscribe" || frame.type === "canvas.board" || frame.type.startsWith("publish.") || frame.type.startsWith("comment") || frame.type === "owner.name" ? (frame as { id?: string }).id : undefined;
+      const id = frame.type === "input" || frame.type === "attachment" || frame.type === "activity.text" || frame.type === "canvases" || frame.type === "canvas" || frame.type === "canvas.subscribe" || frame.type === "canvas.board" || frame.type === "canvas.file" || frame.type.startsWith("publish.") || frame.type.startsWith("comment") || frame.type === "owner.name" ? (frame as { id?: string }).id : undefined;
       if (e instanceof UnknownSessionError) return this.fail("unknown_session", e.message, frame.type, false, id);
       if (e instanceof SessionExistsError) return this.fail("tmux_failed", e.message, frame.type, false, id);
       if (e instanceof BadCwdError || e instanceof UnknownGroupError || e instanceof MissingAgentError || e instanceof NotEndedError || e instanceof PromptHeldError) return this.fail("bad_frame", e.message, frame.type, false, id);
@@ -724,6 +726,7 @@ export class Connection {
       case "canvas.subscribe":
       case "canvas.unsubscribe":
       case "canvas.board":
+      case "canvas.file":
         return this.handleCanvas(frame);
       case "publish.list":
       case "publish.canvas":
@@ -1075,8 +1078,8 @@ export class Connection {
     this.send({ type: "owner", id: frame.id, name });
   }
 
-  /** The canvas frames (PROTOCOL.md "Canvas"): a refused folder, a missing or too large board is `bad_frame` with the request's `id`. */
-  private async handleCanvas(frame: Extract<ClientFrame, { type: "canvases" | "canvas" | "canvas.subscribe" | "canvas.unsubscribe" | "canvas.board" }>): Promise<void> {
+  /** The canvas frames (PROTOCOL.md "Canvas"): a refused folder, a missing or too large board or file is `bad_frame` with the request's `id`. */
+  private async handleCanvas(frame: Extract<ClientFrame, { type: "canvases" | "canvas" | "canvas.subscribe" | "canvas.unsubscribe" | "canvas.board" | "canvas.file" }>): Promise<void> {
     if (frame.type === "canvas.unsubscribe") {
       const key = watchKey(pickOf(frame));
       this.canvasWatches.get(key)?.();
@@ -1107,6 +1110,13 @@ export class Connection {
         again?.();
         this.canvasWatches.set(key, stop);
         return this.send(framed(reply, true));
+      }
+      if (frame.type === "canvas.file") {
+        const { data, ...file } = await canvas.file(pick, frame.file);
+        const reply = { type: "canvas.file" as const, id, cwd, ...sent, file: frame.file, ...file, data: data.toString("base64") };
+        const tooLarge = canvasFileTooLarge(frame.file, file.bytes, Buffer.byteLength(JSON.stringify(reply)), computerWord());
+        if (tooLarge) return this.fail("bad_frame", tooLarge, frame.type, false, id);
+        return this.send(reply);
       }
       const board = await canvas.board(pick, frame.file);
       const reply = { type: "canvas.board" as const, id, cwd, ...sent, file: frame.file, ...board };

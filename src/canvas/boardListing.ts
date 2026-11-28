@@ -2,7 +2,7 @@
  * The boards a canvas folder holds, as `canvas` lists them (PROTOCOL.md "Canvas"), and what a client is told when a
  * board is too large to send. Pure: `canvasFolder.ts` does the reading.
  */
-import { boardNameOf, boardSizeOf, CANVAS_BOARD_FRAME_MAX_BYTES, CANVAS_BOARD_MAX_BYTES, CANVAS_BOARDS_MAX, CanvasFileName, type CanvasBoard } from "@grenade/protocol";
+import { boardNameOf, boardSizeOf, CANVAS_BOARD_FRAME_MAX_BYTES, CANVAS_BOARD_MAX_BYTES, CANVAS_BOARDS_MAX, CANVAS_FILE_MAX_BYTES, CanvasFileName, type CanvasBoard } from "@grenade/protocol";
 
 /** One file in the folder, as the disk has it. `head` is its first bytes, for the size it asks for. */
 export interface BoardFile {
@@ -43,6 +43,12 @@ export function listingKey(listing: { boards: CanvasBoard[]; missing?: true; own
 /** Megabytes with one decimal, as a person reads them. */
 function megabytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+/** The sentence for another file of a canvas too large to send (`canvas.file`), or null when it fits. */
+export function canvasFileTooLarge(file: string, fileBytes: number, frameBytes: number, computer = "Mac"): string | null {
+  if (fileBytes <= CANVAS_FILE_MAX_BYTES && frameBytes <= CANVAS_BOARD_FRAME_MAX_BYTES) return null;
+  return `"${file}" is too large to show here (${megabytes(Math.max(fileBytes, frameBytes))} MB; at most ${megabytes(CANVAS_FILE_MAX_BYTES).replace(/\.0$/, "")} MB). Open its board on the ${computer}.`;
 }
 
 /** The sentence for a board too large to send, or null when it fits: over 2 MiB on disk, or over the frame cap as JSON. */

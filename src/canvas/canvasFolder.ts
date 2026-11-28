@@ -1,13 +1,14 @@
 /**
- * Reads a canvas folder (PROTOCOL.md "Canvas"): the boards it holds and one board's file, and a group's canvases. Never
- * writes, never follows a symbolic link: every folder from `.grenade` down (`.grenade/canvas`, a group's folder, a
- * canvas's) must be a real folder, a board a regular file opened with O_NOFOLLOW.
+ * Reads a canvas folder (PROTOCOL.md "Canvas"): the boards it holds, one board's file or another file a board names
+ * (a picture beside it), and a group's canvases. Never writes, never follows a symbolic link: every folder from
+ * `.grenade` down (`.grenade/canvas`, a group's folder, a canvas's, a subfolder of it) must be a real folder, a board
+ * or a file a regular file opened with O_NOFOLLOW.
  */
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { CANVAS_BOARD_MAX_BYTES, CANVAS_NAME_FILE, CANVAS_NAME_FILE_MAX_BYTES, CANVAS_SHARED, CANVASES_MAX, canvasNameOf, canvasNumberOf, canvasOwnNameOf, type CanvasBoard, type CanvasInfo } from "@grenade/protocol";
-import { boardsFrom, boardTooLarge, isBoardFile, type BoardFile } from "./boardListing.js";
+import { CANVAS_BOARD_MAX_BYTES, CANVAS_FILE_MAX_BYTES, canvasFileMimeOf, isCanvasFilePath, CANVAS_NAME_FILE, CANVAS_NAME_FILE_MAX_BYTES, CANVAS_SHARED, CANVASES_MAX, canvasNameOf, canvasNumberOf, canvasOwnNameOf, type CanvasBoard, type CanvasInfo } from "@grenade/protocol";
+import { boardsFrom, boardTooLarge, canvasFileTooLarge, isBoardFile, type BoardFile } from "./boardListing.js";
 
 /** How much of a board is read for the size it asks for, as the Mac app does. */
 const HEAD_BYTES = 8192;
@@ -179,6 +180,31 @@ export async function readBoard(folder: string, file: string, computer = "Mac"):
     return { html: data.toString("utf8"), modified: new Date(board.mtimeMs).toISOString(), bytes: data.length };
   } finally {
     await board.close();
+  }
+}
+
+/**
+ * Another file of the canvas in `folder` that a board names (PROTOCOL.md "Canvas", "A board's files"): a path of bare
+ * names (`isCanvasFilePath`, never a page), every folder on its way a real folder, the file a regular one opened with
+ * O_NOFOLLOW, at most `CANVAS_FILE_MAX_BYTES`. `CanvasError` with a sentence otherwise.
+ */
+export async function readCanvasFile(folder: string, file: string, computer = "Mac"): Promise<{ data: Buffer; mime: string; modified: string; bytes: number }> {
+  const notHere = new CanvasError(`"${file}" is not on this canvas.`);
+  if (!isCanvasFilePath(file) || !(await canvasThere(folder))) throw notHere;
+  const dirs = file.split("/").slice(0, -1);
+  for (let i = 1; i <= dirs.length; i++) {
+    if (!(await realFolder(join(folder, ...dirs.slice(0, i))).catch(() => false))) throw notHere;
+  }
+  const opened = await openBoard(join(folder, file));
+  if (!opened) throw notHere;
+  try {
+    const tooLarge = canvasFileTooLarge(file, opened.size, 0, computer);
+    if (tooLarge) throw new CanvasError(tooLarge);
+    // No more than the size it had when opened, so a file still being written never reads past the cap.
+    const data = await opened.read(CANVAS_FILE_MAX_BYTES);
+    return { data, mime: canvasFileMimeOf(file), modified: new Date(opened.mtimeMs).toISOString(), bytes: data.length };
+  } finally {
+    await opened.close();
   }
 }
 

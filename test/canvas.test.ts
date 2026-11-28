@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { computerWord } from "../src/platform/computer.js";
-import { CANVAS_BOARD_MAX_BYTES, CANVAS_BOARDS_MAX, type Session } from "@grenade/protocol";
+import { CANVAS_BOARD_MAX_BYTES, CANVAS_BOARDS_MAX, CANVAS_FILE_MAX_BYTES, type Session } from "@grenade/protocol";
 import { allowedCanvasCwd, canvasCwds, canvasFolderOf, firstCanvasCwdOf, groupCanvasFolderOf, groupCwdOf, groupFolderOf, isListedGroup, normalizeCwd, projectOf, sharedFolder } from "../src/canvas/canvasAccess.js";
 import { boardsFrom, boardTooLarge, isBoardFile, listingKey } from "../src/canvas/boardListing.js";
-import { CanvasError, listCanvas, listCanvases, readBoard } from "../src/canvas/canvasFolder.js";
+import { CanvasError, listCanvas, listCanvases, readBoard, readCanvasFile } from "../src/canvas/canvasFolder.js";
 import { CanvasWatcher, type Every } from "../src/canvas/canvasWatcher.js";
 import { CanvasService } from "../src/canvas/canvasService.js";
 
@@ -205,6 +205,33 @@ describe("a canvas folder on disk", () => {
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "R1A · Huge.html"), Buffer.alloc(CANVAS_BOARD_MAX_BYTES + 1, 0x61));
     await expect(readBoard(folder, "R1A · Huge.html")).rejects.toThrow(`"R1A · Huge" is too large to show here (2.0 MB; at most 2 MB). Open it on the Mac.`);
+  });
+
+  it("reads a file a board names, beside it or in a subfolder, and nothing outside the folder", async () => {
+    await mkdir(join(folder, "shots", "deep"), { recursive: true });
+    await writeFile(join(folder, "grenade-mark.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    await writeFile(join(folder, "shots", "deep", "home shot.jpg"), "jpeg");
+    await writeFile(join(folder, "R1A · Cards.html"), "<h1>Cards</h1>");
+    await writeFile(join(root, "secret.png"), "secret");
+    await mkdir(join(root, "secrets"));
+    await writeFile(join(root, "secrets", "x.png"), "secret");
+    await symlink(join(root, "secret.png"), join(folder, "link.png"));
+    await symlink(join(root, "secrets"), join(folder, "linked"));
+    await mkdir(join(folder, ".git"));
+    await writeFile(join(folder, ".git", "x.png"), "hidden");
+    const mark = await readCanvasFile(folder, "grenade-mark.png");
+    expect(mark).toMatchObject({ mime: "image/png", bytes: 4 });
+    expect([...mark.data]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(await readCanvasFile(folder, "shots/deep/home shot.jpg")).toMatchObject({ mime: "image/jpeg", bytes: 4 });
+    for (const name of ["../../../secret.png", "link.png", "linked/x.png", ".git/x.png", "missing.png", "R1A · Cards.html", "shots", "/etc/hosts"]) {
+      await expect(readCanvasFile(folder, name), name).rejects.toThrow(CanvasError);
+    }
+  });
+
+  it("refuses a file over 2 MiB with a sentence", async () => {
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "huge.png"), Buffer.alloc(CANVAS_FILE_MAX_BYTES + 1));
+    await expect(readCanvasFile(folder, "huge.png")).rejects.toThrow(`"huge.png" is too large to show here (2.0 MB; at most 2 MB). Open its board on the Mac.`);
   });
 });
 

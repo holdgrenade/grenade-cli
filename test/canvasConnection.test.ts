@@ -82,6 +82,24 @@ describe("canvas on a connection", () => {
     expect(DaemonFrame.safeParse(out[1]).success).toBe(true);
   });
 
+  it("sends a picture a board names, as base64, and refuses one outside the canvas with the request's id", async () => {
+    await mkdir(join(folder, "shots"));
+    await writeFile(join(folder, "shots", "home.png"), Buffer.from([1, 2, 3, 250]));
+    const { send, out } = connect();
+    await send(JSON.parse(hello));
+    expect(out[0]).toMatchObject({ type: "welcome", daemon: {} });
+    out.length = 0;
+    await send({ type: "canvas.file", id: "c_1", cwd: project, file: "shots/home.png" });
+    expect(out[0]).toMatchObject({ type: "canvas.file", id: "c_1", cwd: project, file: "shots/home.png", mime: "image/png", data: Buffer.from([1, 2, 3, 250]).toString("base64"), bytes: 4 });
+    expect(DaemonFrame.safeParse(out[0]).success).toBe(true);
+    await send({ type: "canvas.file", id: "c_2", cwd: project, file: "shots/missing.png" });
+    await send({ type: "canvas.file", id: "c_3", cwd: project, file: "../../x.png" });
+    expect(out.slice(1)).toMatchObject([
+      { type: "error", code: "bad_frame", ref: "canvas.file", id: "c_2", message: `"shots/missing.png" is not on this canvas.` },
+      { type: "error", code: "bad_frame" },
+    ]);
+  });
+
   it("refuses a cwd no session uses, with the request's id", async () => {
     const { send, out } = connect();
     await send(JSON.parse(hello));

@@ -1,13 +1,13 @@
 /**
  * The design canvas a connection asks for (PROTOCOL.md "Canvas"): which folder a `cwd`, or a group's canvas under it,
  * names and whether it may be served (`canvasAccess.ts`), a group's canvases, a canvas's boards (`canvasFolder.ts`),
- * one board's HTML, and a watch on it (`CanvasWatcher`).
+ * one board's HTML, another file a board names (a picture beside it), and a watch on it (`CanvasWatcher`).
  */
 import { homedir } from "node:os";
 import type { CanvasInfo, Session } from "@grenade/protocol";
 import { computerWord } from "../platform/computer.js";
 import { allowedCanvasCwd, canvasFolderOf, groupCanvasFolderOf, groupFolderOf, isListedGroup } from "./canvasAccess.js";
-import { CanvasError, canvasInfoOf, listCanvas, listCanvases, readBoard, type CanvasListing } from "./canvasFolder.js";
+import { CanvasError, canvasInfoOf, listCanvas, listCanvases, readBoard, readCanvasFile, type CanvasListing } from "./canvasFolder.js";
 import { CanvasWatcher } from "./canvasWatcher.js";
 
 export { CanvasError };
@@ -67,6 +67,11 @@ export class CanvasService {
 
   async board(pick: CanvasPick, file: string): Promise<{ html: string; modified: string; bytes: number }> {
     return readBoard(this.folderOf(pick), file, this.computer);
+  }
+
+  /** Another file of the canvas that a board names (`canvas.file`): a picture, a font, a stylesheet beside it. */
+  async file(pick: CanvasPick, file: string): Promise<{ data: Buffer; mime: string; modified: string; bytes: number }> {
+    return readCanvasFile(this.folderOf(pick), file, this.computer);
   }
 
   /** The canvas now, and `onChange` with each change after it until `stop`. */
