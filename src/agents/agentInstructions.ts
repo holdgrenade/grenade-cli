@@ -6,6 +6,7 @@
  */
 import { BROWSER_INSTRUCTIONS } from "../browser/browserPrompt.js";
 import { CANVAS_INSTRUCTIONS } from "../canvas/canvasPrompt.js";
+import { MODEL_INSTRUCTIONS } from "../model/modelPrompt.js";
 import { TODO_INSTRUCTIONS } from "../todos/todoPrompt.js";
 import { shellQuote } from "../hooks/shellQuote.js";
 
@@ -15,15 +16,15 @@ import { shellQuote } from "../hooks/shellQuote.js";
  * person approves it, in the terminal or on a phone's card.
  */
 export const CODEX_SANDBOX_INSTRUCTIONS = [
-  "Your sandbox has no network, so the `grenade` commands above (`grenade canvas`, `grenade todo`, `grenade browser`)",
+  "Your sandbox has no network, so the `grenade` commands above (`grenade canvas`, `grenade todo`, `grenade browser`, `grenade model`)",
   "cannot reach Grenade from inside it: run each of them with escalated permissions (outside the sandbox) from the",
   "start. They only talk to Grenade on this computer.",
 ].join("\n");
 
-/** What a session of either agent is told about Grenade. `mac`: the Grenade app's browser is there too. */
+/** What a session of either agent is told about Grenade. `mac`: the Grenade app's browser and 3D model tool are there too. */
 export function grenadeInstructions(mac: boolean): string {
   const shared = `${CANVAS_INSTRUCTIONS}\n\n${TODO_INSTRUCTIONS}`;
-  return mac ? `${BROWSER_INSTRUCTIONS}\n\n${shared}` : shared;
+  return mac ? `${BROWSER_INSTRUCTIONS}\n\n${shared}\n\n${MODEL_INSTRUCTIONS}` : shared;
 }
 
 /** What a Codex session is told: the user's own developer instructions first, then Grenade's, then its sandbox's rule. */

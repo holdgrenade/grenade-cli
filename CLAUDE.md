@@ -43,6 +43,7 @@ grenade relay status             # url, relay id, online/offline, public + local
 grenade push on [url] [--key K] [--at-mac S]   # send push notifications, also with remote access off; url = another relay's push route
 grenade push auto                # the default: push while this Mac uses a relay for remote access, none otherwise
 grenade push off | status | test # test sends a notification to every phone that registered
+grenade model [--session S]      # the folders the session saves a 3D model (.glb) in for the Grenade Mac app to show: its group's, then a new one
 grenade canvas [--session S]     # the folders the session ($GRENADE_SESSION) draws boards in: its group's canvases, then a new one
 grenade todo add "<title>" [--text T] [--session S]  # add to the session's project's to-do list (every Claude Code and Codex session is told it can)
 grenade todo list [--session S]  # print the session's project's to-dos, open ones first
