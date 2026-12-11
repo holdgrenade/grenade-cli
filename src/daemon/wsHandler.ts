@@ -21,7 +21,7 @@ import type { ConnectorsFrame, PlanLimit, VoiceFrame } from "@grenade/protocol";
 import { VoiceError, type MintedToken } from "../voice/voiceProvider.js";
 import { CANVAS_SUBSCRIPTIONS_MAX, type CanvasFrame, type CanvasInfo } from "@grenade/protocol";
 import { CanvasError, type CanvasPick, type CanvasReply } from "../canvas/canvasService.js";
-import { boardTooLarge, canvasFileTooLarge } from "../canvas/boardListing.js";
+import { boardTooLargeWhole, canvasFileTooLarge } from "../canvas/boardListing.js";
 import type { PublishedLink, PublishExpiry, PublishScope } from "@grenade/protocol";
 import { PublishError } from "../publish/publisher.js";
 import type { CommentsFrame } from "@grenade/protocol";
@@ -161,6 +161,8 @@ export interface CanvasPort {
   canvases(cwd: string, group: string): Promise<{ folder: string; canvases: CanvasInfo[] }>;
   list(pick: CanvasPick): Promise<CanvasReply>;
   board(pick: CanvasPick, file: string): Promise<{ html: string; modified: string; bytes: number }>;
+  /** One part of a board's bytes (`canvas.board` with `part`). */
+  boardPart(pick: CanvasPick, file: string, part: number): Promise<{ data: Buffer; parts: number; modified: string; bytes: number }>;
   /** Another file of the canvas a board names (`canvas.file`). */
   file(pick: CanvasPick, file: string): Promise<{ data: Buffer; mime: string; modified: string; bytes: number }>;
   watch(pick: CanvasPick, onChange: (reply: CanvasReply) => void): Promise<{ reply: CanvasReply; stop: () => void }>;
@@ -1118,9 +1120,13 @@ export class Connection {
         if (tooLarge) return this.fail("bad_frame", tooLarge, frame.type, false, id);
         return this.send(reply);
       }
+      if (frame.part !== undefined) {
+        const { data, ...part } = await canvas.boardPart(pick, frame.file, frame.part);
+        return this.send({ type: "canvas.board.part", id, cwd, ...sent, file: frame.file, part: frame.part, ...part, data: data.toString("base64") });
+      }
       const board = await canvas.board(pick, frame.file);
       const reply = { type: "canvas.board" as const, id, cwd, ...sent, file: frame.file, ...board };
-      const tooLarge = boardTooLarge(frame.file, board.bytes, Buffer.byteLength(JSON.stringify(reply)), computerWord());
+      const tooLarge = boardTooLargeWhole(frame.file, board.bytes, Buffer.byteLength(JSON.stringify(reply)), computerWord());
       if (tooLarge) return this.fail("bad_frame", tooLarge, frame.type, false, id);
       return this.send(reply);
     } catch (e) {

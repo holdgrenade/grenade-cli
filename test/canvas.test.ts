@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { computerWord } from "../src/platform/computer.js";
-import { CANVAS_BOARD_MAX_BYTES, CANVAS_BOARDS_MAX, CANVAS_FILE_MAX_BYTES, type Session } from "@grenade/protocol";
+import { CANVAS_BOARD_MAX_BYTES, CANVAS_BOARD_PART_BYTES, CANVAS_BOARD_WHOLE_MAX_BYTES, CANVAS_BOARDS_MAX, CANVAS_FILE_MAX_BYTES, type Session } from "@grenade/protocol";
 import { allowedCanvasCwd, canvasCwds, canvasFolderOf, firstCanvasCwdOf, groupCanvasFolderOf, groupCwdOf, groupFolderOf, isListedGroup, normalizeCwd, projectOf, sharedFolder } from "../src/canvas/canvasAccess.js";
-import { boardsFrom, boardTooLarge, isBoardFile, listingKey } from "../src/canvas/boardListing.js";
-import { CanvasError, listCanvas, listCanvases, readBoard, readCanvasFile } from "../src/canvas/canvasFolder.js";
+import { boardPartsOf, boardsFrom, boardTooLarge, boardTooLargeWhole, isBoardFile, listingKey } from "../src/canvas/boardListing.js";
+import { CanvasError, listCanvas, listCanvases, readBoard, readBoardPart, readCanvasFile } from "../src/canvas/canvasFolder.js";
 import { CanvasWatcher, type Every } from "../src/canvas/canvasWatcher.js";
 import { CanvasService } from "../src/canvas/canvasService.js";
 
@@ -140,10 +140,19 @@ describe("a board listing", () => {
     expect(listingKey({ ...a, ownName: "Checkout" })).not.toBe(listingKey(a));
   });
 
-  it("says why a board is too large", () => {
-    expect(boardTooLarge("R3A · Cards.html", CANVAS_BOARD_MAX_BYTES, 100)).toBeNull();
-    expect(boardTooLarge("R3A · Cards.html", 3.4 * 1024 * 1024, 0)).toBe(`"R3A · Cards" is too large to show here (3.4 MB; at most 2 MB). Open it on the Mac.`);
-    expect(boardTooLarge("R3A · Cards.html", 1000, 3_100_000, "computer")).toBe(`"R3A · Cards" is too large to show here (3.0 MB; at most 2 MB). Open it on the computer.`);
+  it("says why a board is too large: over 10 MiB in parts, over 2 MiB whole", () => {
+    expect(boardTooLarge("R3A · Cards.html", CANVAS_BOARD_MAX_BYTES)).toBeNull();
+    expect(boardTooLarge("R3A · Cards.html", 12.4 * 1024 * 1024)).toBe(`"R3A · Cards" is too large to show here (12.4 MB; at most 10 MB). Open it on the Mac.`);
+    expect(boardTooLargeWhole("R3A · Cards.html", CANVAS_BOARD_WHOLE_MAX_BYTES, 100)).toBeNull();
+    expect(boardTooLargeWhole("R3A · Cards.html", 3.4 * 1024 * 1024, 0)).toBe(`"R3A · Cards" is too large to show here (3.4 MB; at most 2 MB). Update Grenade here to see a board of up to 10 MB, or open it on the Mac.`);
+    expect(boardTooLargeWhole("R3A · Cards.html", 1000, 3_100_000, "computer")).toBe(`"R3A · Cards" is too large to show here (3.0 MB; at most 2 MB). Update Grenade here to see a board of up to 10 MB, or open it on the computer.`);
+  });
+
+  it("counts a board's parts", () => {
+    expect(boardPartsOf(0)).toBe(1);
+    expect(boardPartsOf(CANVAS_BOARD_PART_BYTES)).toBe(1);
+    expect(boardPartsOf(CANVAS_BOARD_PART_BYTES + 1)).toBe(2);
+    expect(boardPartsOf(CANVAS_BOARD_MAX_BYTES)).toBe(5);
   });
 });
 
@@ -201,10 +210,35 @@ describe("a canvas folder on disk", () => {
     }
   });
 
-  it("refuses a board over 2 MiB with a sentence", async () => {
+  it("reads a board of up to 10 MiB, whole only up to 2 MiB, and refuses a larger one with a sentence", async () => {
     await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "R1A · Huge.html"), Buffer.alloc(CANVAS_BOARD_MAX_BYTES + 1, 0x61));
-    await expect(readBoard(folder, "R1A · Huge.html")).rejects.toThrow(`"R1A · Huge" is too large to show here (2.0 MB; at most 2 MB). Open it on the Mac.`);
+    await writeFile(join(folder, "R1A · Large.html"), Buffer.alloc(CANVAS_BOARD_WHOLE_MAX_BYTES + 1, 0x61));
+    expect((await readBoard(folder, "R1A · Large.html")).bytes).toBe(CANVAS_BOARD_WHOLE_MAX_BYTES + 1);
+    await expect(readBoard(folder, "R1A · Large.html", "Mac", true)).rejects.toThrow(`"R1A · Large" is too large to show here (2.0 MB; at most 2 MB). Update Grenade here to see a board of up to 10 MB, or open it on the Mac.`);
+    await writeFile(join(folder, "R1B · Full.html"), Buffer.alloc(CANVAS_BOARD_MAX_BYTES, 0x61));
+    expect((await readBoard(folder, "R1B · Full.html")).bytes).toBe(CANVAS_BOARD_MAX_BYTES);
+    await writeFile(join(folder, "R1C · Huge.html"), Buffer.alloc(CANVAS_BOARD_MAX_BYTES + 1, 0x61));
+    await expect(readBoard(folder, "R1C · Huge.html")).rejects.toThrow(`"R1C · Huge" is too large to show here (10.0 MB; at most 10 MB). Open it on the Mac.`);
+    await expect(readBoardPart(folder, "R1C · Huge.html", 0)).rejects.toThrow(`"R1C · Huge" is too large to show here (10.0 MB; at most 10 MB). Open it on the Mac.`);
+  });
+
+  it("reads a board in parts that join into the file, byte for byte", async () => {
+    await mkdir(folder, { recursive: true });
+    // A two-byte character sits across the first boundary: parts are bytes, joined before they are read as text.
+    const bytes = Buffer.concat([Buffer.alloc(CANVAS_BOARD_PART_BYTES - 1, 0x61), Buffer.from("é".repeat(1200) + "<p>end</p>")]);
+    await writeFile(join(folder, "R1A · Parts.html"), bytes);
+    const first = await readBoardPart(folder, "R1A · Parts.html", 0);
+    const second = await readBoardPart(folder, "R1A · Parts.html", 1);
+    expect(first).toMatchObject({ parts: 2, bytes: bytes.length, modified: second.modified });
+    expect(first.data).toHaveLength(CANVAS_BOARD_PART_BYTES);
+    expect(Buffer.concat([first.data, second.data]).equals(bytes)).toBe(true);
+    await expect(readBoardPart(folder, "R1A · Parts.html", 2)).rejects.toThrow(`"R1A · Parts" was saved again while it was read. Open it again.`);
+
+    await writeFile(join(folder, "R1B · Empty.html"), "");
+    expect(await readBoardPart(folder, "R1B · Empty.html", 0)).toMatchObject({ parts: 1, bytes: 0, data: Buffer.alloc(0) });
+    for (const name of ["../outside.html", "missing.html", ".hidden.html", "notes.txt", "sub/x.html"]) {
+      await expect(readBoardPart(folder, name, 0), name).rejects.toThrow(CanvasError);
+    }
   });
 
   it("reads a file a board names, beside it or in a subfolder, and nothing outside the folder", async () => {

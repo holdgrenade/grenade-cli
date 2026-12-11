@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import type { CanvasInfo, Session } from "@grenade/protocol";
 import { computerWord } from "../platform/computer.js";
 import { allowedCanvasCwd, canvasFolderOf, groupCanvasFolderOf, groupFolderOf, isListedGroup } from "./canvasAccess.js";
-import { CanvasError, canvasInfoOf, listCanvas, listCanvases, readBoard, readCanvasFile, type CanvasListing } from "./canvasFolder.js";
+import { CanvasError, canvasInfoOf, listCanvas, listCanvases, readBoard, readBoardPart, readCanvasFile, type CanvasListing } from "./canvasFolder.js";
 import { CanvasWatcher } from "./canvasWatcher.js";
 
 export { CanvasError };
@@ -65,8 +65,14 @@ export class CanvasService {
     return this.named(pick, { folder, ...(await listCanvas(folder)) });
   }
 
+  /** A board whole, for one `canvas.board` frame: at most `CANVAS_BOARD_WHOLE_MAX_BYTES`. */
   async board(pick: CanvasPick, file: string): Promise<{ html: string; modified: string; bytes: number }> {
-    return readBoard(this.folderOf(pick), file, this.computer);
+    return readBoard(this.folderOf(pick), file, this.computer, true);
+  }
+
+  /** One part of a board's bytes (`canvas.board` with `part`), so a board up to `CANVAS_BOARD_MAX_BYTES` crosses. */
+  async boardPart(pick: CanvasPick, file: string, part: number): Promise<{ data: Buffer; parts: number; modified: string; bytes: number }> {
+    return readBoardPart(this.folderOf(pick), file, part, this.computer);
   }
 
   /** Another file of the canvas that a board names (`canvas.file`): a picture, a font, a stylesheet beside it. */

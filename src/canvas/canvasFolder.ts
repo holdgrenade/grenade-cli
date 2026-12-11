@@ -7,8 +7,8 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { CANVAS_BOARD_MAX_BYTES, CANVAS_FILE_MAX_BYTES, canvasFileMimeOf, isCanvasFilePath, CANVAS_NAME_FILE, CANVAS_NAME_FILE_MAX_BYTES, CANVAS_SHARED, CANVASES_MAX, canvasNameOf, canvasNumberOf, canvasOwnNameOf, type CanvasBoard, type CanvasInfo } from "@grenade/protocol";
-import { boardsFrom, boardTooLarge, canvasFileTooLarge, isBoardFile, type BoardFile } from "./boardListing.js";
+import { CANVAS_BOARD_MAX_BYTES, CANVAS_BOARD_PART_BYTES, CANVAS_FILE_MAX_BYTES, canvasFileMimeOf, isCanvasFilePath, CANVAS_NAME_FILE, CANVAS_NAME_FILE_MAX_BYTES, CANVAS_SHARED, CANVASES_MAX, canvasNameOf, canvasNumberOf, canvasOwnNameOf, type CanvasBoard, type CanvasInfo } from "@grenade/protocol";
+import { boardPartsOf, boardsFrom, boardTooLarge, boardTooLargeWhole, canvasFileTooLarge, isBoardFile, type BoardFile } from "./boardListing.js";
 
 /** How much of a board is read for the size it asks for, as the Mac app does. */
 const HEAD_BYTES = 8192;
@@ -51,7 +51,7 @@ async function canvasThere(folder: string): Promise<boolean> {
 }
 
 /** Reads up to `max` bytes of a regular file without following a link; null when it is not one. */
-async function openBoard(path: string): Promise<{ read(max: number): Promise<Buffer>; size: number; mtimeMs: number; close(): Promise<void> } | null> {
+async function openBoard(path: string): Promise<{ read(max: number, from?: number): Promise<Buffer>; size: number; mtimeMs: number; close(): Promise<void> } | null> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
   if (!handle) return null;
   const st = await handle.stat();
@@ -62,9 +62,9 @@ async function openBoard(path: string): Promise<{ read(max: number): Promise<Buf
   return {
     size: st.size,
     mtimeMs: st.mtimeMs,
-    async read(max) {
-      const buffer = Buffer.alloc(Math.min(max, st.size));
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    async read(max, from = 0) {
+      const buffer = Buffer.alloc(Math.max(0, Math.min(max, st.size - from)));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
       return buffer.subarray(0, bytesRead);
     },
     close: () => handle.close(),
@@ -166,18 +166,43 @@ export async function listCanvases(groupFolder: string, sharedFolder: string): P
   return canvases;
 }
 
-/** One board's file as UTF-8 text. `CanvasError` when it is not a board here, or too large. */
-export async function readBoard(folder: string, file: string, computer = "Mac"): Promise<{ html: string; modified: string; bytes: number }> {
+/**
+ * One board's file as UTF-8 text, at most `CANVAS_BOARD_MAX_BYTES`; with `whole`, for one `canvas.board` frame, at
+ * most `CANVAS_BOARD_WHOLE_MAX_BYTES`. `CanvasError` when it is not a board here, or too large.
+ */
+export async function readBoard(folder: string, file: string, computer = "Mac", whole = false): Promise<{ html: string; modified: string; bytes: number }> {
   const notHere = new CanvasError(`"${file}" is not on this canvas.`);
   if (!isBoardFile(file) || !(await canvasThere(folder))) throw notHere;
   const board = await openBoard(join(folder, file));
   if (!board) throw notHere;
   try {
-    const tooLarge = boardTooLarge(file, board.size, 0, computer);
+    const tooLarge = whole ? boardTooLargeWhole(file, board.size, 0, computer) : boardTooLarge(file, board.size, computer);
     if (tooLarge) throw new CanvasError(tooLarge);
     // No more than the size it had when opened, so a board still being written never reads past the cap.
     const data = await board.read(CANVAS_BOARD_MAX_BYTES);
     return { html: data.toString("utf8"), modified: new Date(board.mtimeMs).toISOString(), bytes: data.length };
+  } finally {
+    await board.close();
+  }
+}
+
+/**
+ * One part of a board's bytes (PROTOCOL.md "Canvas", "A board in parts"): those from `part × CANVAS_BOARD_PART_BYTES`,
+ * with how many parts the file has now and its save time and size, under `readBoard`'s checks. Nothing is kept between
+ * parts. `CanvasError` when it is not a board here, is over `CANVAS_BOARD_MAX_BYTES`, or has no such part (any more).
+ */
+export async function readBoardPart(folder: string, file: string, part: number, computer = "Mac"): Promise<{ data: Buffer; parts: number; modified: string; bytes: number }> {
+  const notHere = new CanvasError(`"${file}" is not on this canvas.`);
+  if (!isBoardFile(file) || !(await canvasThere(folder))) throw notHere;
+  const board = await openBoard(join(folder, file));
+  if (!board) throw notHere;
+  try {
+    const tooLarge = boardTooLarge(file, board.size, computer);
+    if (tooLarge) throw new CanvasError(tooLarge);
+    const parts = boardPartsOf(board.size);
+    if (part >= parts) throw new CanvasError(`"${file.replace(/\.html?$/i, "")}" was saved again while it was read. Open it again.`);
+    const data = await board.read(CANVAS_BOARD_PART_BYTES, part * CANVAS_BOARD_PART_BYTES);
+    return { data, parts, modified: new Date(board.mtimeMs).toISOString(), bytes: board.size };
   } finally {
     await board.close();
   }

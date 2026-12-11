@@ -2,7 +2,7 @@
  * The boards a canvas folder holds, as `canvas` lists them (PROTOCOL.md "Canvas"), and what a client is told when a
  * board is too large to send. Pure: `canvasFolder.ts` does the reading.
  */
-import { boardNameOf, boardSizeOf, CANVAS_BOARD_FRAME_MAX_BYTES, CANVAS_BOARD_MAX_BYTES, CANVAS_BOARDS_MAX, CANVAS_FILE_MAX_BYTES, CanvasFileName, type CanvasBoard } from "@grenade/protocol";
+import { boardNameOf, boardSizeOf, CANVAS_BOARD_FRAME_MAX_BYTES, CANVAS_BOARD_MAX_BYTES, CANVAS_BOARD_PART_BYTES, CANVAS_BOARD_WHOLE_MAX_BYTES, CANVAS_BOARDS_MAX, CANVAS_FILE_MAX_BYTES, CanvasFileName, type CanvasBoard } from "@grenade/protocol";
 
 /** One file in the folder, as the disk has it. `head` is its first bytes, for the size it asks for. */
 export interface BoardFile {
@@ -48,12 +48,33 @@ function megabytes(bytes: number): string {
 /** The sentence for another file of a canvas too large to send (`canvas.file`), or null when it fits. */
 export function canvasFileTooLarge(file: string, fileBytes: number, frameBytes: number, computer = "Mac"): string | null {
   if (fileBytes <= CANVAS_FILE_MAX_BYTES && frameBytes <= CANVAS_BOARD_FRAME_MAX_BYTES) return null;
-  return `"${file}" is too large to show here (${megabytes(Math.max(fileBytes, frameBytes))} MB; at most ${megabytes(CANVAS_FILE_MAX_BYTES).replace(/\.0$/, "")} MB). Open its board on the ${computer}.`;
+  return `"${file}" is too large to show here (${megabytes(Math.max(fileBytes, frameBytes))} MB; at most ${capOf(CANVAS_FILE_MAX_BYTES)} MB). Open its board on the ${computer}.`;
 }
 
-/** The sentence for a board too large to send, or null when it fits: over 2 MiB on disk, or over the frame cap as JSON. */
-export function boardTooLarge(file: string, fileBytes: number, frameBytes: number, computer = "Mac"): string | null {
-  if (fileBytes <= CANVAS_BOARD_MAX_BYTES && frameBytes <= CANVAS_BOARD_FRAME_MAX_BYTES) return null;
+/** A cap in megabytes as a sentence says it: "2", "10". */
+function capOf(bytes: number): string {
+  return megabytes(bytes).replace(/\.0$/, "");
+}
+
+/** The sentence for a board too large to send in parts or to publish (over 10 MiB on disk), or null when it fits. */
+export function boardTooLarge(file: string, fileBytes: number, computer = "Mac"): string | null {
+  if (fileBytes <= CANVAS_BOARD_MAX_BYTES) return null;
   const name = file.replace(/\.html?$/i, "");
-  return `"${name}" is too large to show here (${megabytes(Math.max(fileBytes, frameBytes))} MB; at most ${megabytes(CANVAS_BOARD_MAX_BYTES).replace(/\.0$/, "")} MB). Open it on the ${computer}.`;
+  return `"${name}" is too large to show here (${megabytes(fileBytes)} MB; at most ${capOf(CANVAS_BOARD_MAX_BYTES)} MB). Open it on the ${computer}.`;
+}
+
+/**
+ * The sentence for a board too large to send whole, in one `canvas.board` frame, or null when it fits: over 2 MiB on
+ * disk, or over the frame cap as JSON. Only an app from before parts asks for a board whole, so it says to update.
+ */
+export function boardTooLargeWhole(file: string, fileBytes: number, frameBytes: number, computer = "Mac"): string | null {
+  if (fileBytes <= CANVAS_BOARD_WHOLE_MAX_BYTES && frameBytes <= CANVAS_BOARD_FRAME_MAX_BYTES) return null;
+  const name = file.replace(/\.html?$/i, "");
+  const size = megabytes(Math.max(fileBytes, frameBytes));
+  return `"${name}" is too large to show here (${size} MB; at most ${capOf(CANVAS_BOARD_WHOLE_MAX_BYTES)} MB). Update Grenade here to see a board of up to ${capOf(CANVAS_BOARD_MAX_BYTES)} MB, or open it on the ${computer}.`;
+}
+
+/** How many parts a board of `fileBytes` crosses in (`canvas.board.part`): at least one, an empty board's empty part. */
+export function boardPartsOf(fileBytes: number): number {
+  return Math.max(1, Math.ceil(fileBytes / CANVAS_BOARD_PART_BYTES));
 }

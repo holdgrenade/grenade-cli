@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { computerWord } from "../src/platform/computer.js";
-import { CANVAS_SUBSCRIPTIONS_MAX, DaemonFrame, type Session } from "@grenade/protocol";
+import { CANVAS_BOARD_FRAME_MAX_BYTES, CANVAS_BOARD_PART_BYTES, CANVAS_SUBSCRIPTIONS_MAX, DaemonFrame, type CanvasBoardPartFrame, type Session } from "@grenade/protocol";
 import { Connection } from "../src/daemon/wsHandler.js";
 import { silentLogger } from "../src/log.js";
 import { CanvasService } from "../src/canvas/canvasService.js";
@@ -129,7 +129,36 @@ describe("canvas on a connection", () => {
     await send(JSON.parse(hello));
     out.length = 0;
     await send({ type: "canvas.board", id: "c_1", cwd: project, file: "R1A · Quotes.html" });
-    expect(out).toEqual([{ type: "error", code: "bad_frame", ref: "canvas.board", id: "c_1", message: `"R1A · Quotes" is too large to show here (3.1 MB; at most 2 MB). Open it on the ${computerWord()}.` }]);
+    expect(out).toEqual([{ type: "error", code: "bad_frame", ref: "canvas.board", id: "c_1", message: `"R1A · Quotes" is too large to show here (3.1 MB; at most 2 MB). Update Grenade here to see a board of up to 10 MB, or open it on the ${computerWord()}.` }]);
+  });
+
+  it("sends a board over 2 MiB in parts, each a valid frame under the frame cap", async () => {
+    const html = `<h1>Large · é</h1>${'"'.repeat(CANVAS_BOARD_PART_BYTES)}<p>end</p>`;
+    await writeFile(join(folder, "R1A · Large.html"), html);
+    const { send, out } = connect();
+    await send(JSON.parse(hello));
+    out.length = 0;
+    await send({ type: "canvas.board", id: "c_1", cwd: project, file: "R1A · Large.html" });
+    expect(out[0]).toMatchObject({ type: "error", ref: "canvas.board", id: "c_1" });
+    await send({ type: "canvas.board", id: "c_2", cwd: project, file: "R1A · Large.html", part: 0 });
+    await send({ type: "canvas.board", id: "c_3", cwd: project, file: "R1A · Large.html", part: 1 });
+    const parts = out.slice(1) as CanvasBoardPartFrame[];
+    expect(parts).toMatchObject([
+      { type: "canvas.board.part", id: "c_2", cwd: project, file: "R1A · Large.html", part: 0, parts: 2, bytes: Buffer.byteLength(html) },
+      { type: "canvas.board.part", id: "c_3", part: 1, parts: 2, modified: parts[0]!.modified },
+    ]);
+    for (const part of parts) {
+      expect(DaemonFrame.safeParse(part).success).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(part))).toBeLessThan(CANVAS_BOARD_FRAME_MAX_BYTES);
+    }
+    expect(Buffer.concat(parts.map((p) => Buffer.from(p.data, "base64"))).toString("utf8")).toBe(html);
+
+    await send({ type: "canvas.board", id: "c_4", cwd: project, file: "R1A · Large.html", part: 2 });
+    await send({ type: "canvas.board", id: "c_5", cwd: project, file: "missing.html", part: 0 });
+    expect(out.slice(3)).toEqual([
+      { type: "error", code: "bad_frame", ref: "canvas.board", id: "c_4", message: `"R1A · Large" was saved again while it was read. Open it again.` },
+      { type: "error", code: "bad_frame", ref: "canvas.board", id: "c_5", message: `"missing.html" is not on this canvas.` },
+    ]);
   });
 
   it("sends the canvas again without an id when a board is written, until unsubscribed", async () => {
