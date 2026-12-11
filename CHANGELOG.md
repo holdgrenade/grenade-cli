@@ -2,6 +2,10 @@
 
 What changed in each version of Grenade's CLI and daemon (`@holdgrenade/cli`), newest first. Every push to `main` is a release: CI's `bump` job (`.github/workflows/release.yml`) writes the released version's section from the commit subjects since the previous tag, and that section is the GitHub release's notes. A section written here by hand for the version being released is kept as it is, so write one when the commit subjects don't say enough.
 
+## 1.0.144 (2026-12-11)
+
+- grenade model: prints the folders a session saves a 3D model in, for the Grenade Mac app to show
+
 ## 1.0.143 (2026-11-28)
 
 - Canvas: send a board's pictures to the phone (canvas.file, canvasFiles: 1)
