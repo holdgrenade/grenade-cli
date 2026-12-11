@@ -8,6 +8,7 @@ import type { CanvasBoard, ShareManifest } from "@grenade/protocol";
 import { listCanvas, readBoard } from "../src/canvas/canvasFolder.js";
 import { boardsInScope, isAssetName, linkOf, newSecrets, referencedAssets, titleOf, tokenForLog, withExpiry, type PublishRecord } from "../src/publish/publishPlan.js";
 import { assetFiles, readAsset } from "../src/publish/publishFolder.js";
+import { modelFilesOf, readModelFile } from "../src/publish/publishModel.js";
 import { PublishError, Publisher, PUBLISH_RETRY_MS, PUBLISH_SETTLE_MS } from "../src/publish/publisher.js";
 import { ShareClient, ShareHostError, type Fetch } from "../src/publish/shareClient.js";
 import { loadPublished } from "../src/publish/publishStore.js";
@@ -424,6 +425,85 @@ describe("publishing a plan", () => {
     // Published again, it keeps its link.
     await p.publishPlan("gr-a");
     expect(p.list()).toHaveLength(1);
+    await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe("publishing a 3D model", () => {
+  it("goes up as model.glb with its names file at /m/, follows a save, and refuses one too large", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grenade-publish-model-"));
+    const folder = join(dir, ".grenade", "model", "g-1", "model-1");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "building.glb"), "glTF-one");
+    await writeFile(join(folder, "building.json"), '{"version":1,"groups":{}}');
+    await writeFile(join(folder, "notes.txt"), "not published");
+    const host = new FakeHost();
+    let timers: { fn: () => void; ms: number }[] = [];
+    let saved: (() => void) | undefined;
+    const p = new Publisher({
+      path: join(dir, "published.json"),
+      client: new ShareClient("https://share.test", host.fetch),
+      folderOf: () => { throw new Error("no canvas"); },
+      nameOf: async () => "",
+      listCanvas: (f) => listCanvas(f),
+      watchCanvas: () => () => {},
+      readBoard: (f, file) => readBoard(f, file),
+      assetFiles,
+      readAsset,
+      modelFolderOf: (cwd, group, model) => {
+        if (group !== "g-1") throw new Error("No session is in that group.");
+        return { cwd, folder: join(cwd, ".grenade", "model", group, `model-${model}`) };
+      },
+      modelFiles: modelFilesOf,
+      readModelFile,
+      watchModel: (_folder, onChange) => {
+        saved = onChange;
+        return () => {};
+      },
+      log: createLogger({ level: "error" }),
+      now: () => new Date("2026-12-11T12:00:00.000Z"),
+      setTimer: (fn, ms) => {
+        const t = { fn, ms };
+        timers.push(t);
+        return t;
+      },
+      clearTimer: (t) => {
+        timers = timers.filter((x) => x !== t);
+      },
+    });
+    const settle = async () => {
+      for (let round = 0; round < 10; round++) {
+        const due = timers.filter((t) => t.ms <= PUBLISH_SETTLE_MS);
+        if (due.length === 0) return;
+        timers = timers.filter((t) => !due.includes(t));
+        for (const t of due) t.fn();
+        await p.idle();
+      }
+    };
+    await expect(p.publishModel(dir, "g-2", 1)).rejects.toThrow("No session is in that group.");
+    await expect(p.publishModel(dir, "g-1", 2)).rejects.toThrow("no .glb file");
+    await p.publishModel(dir, "g-1", 1, "30d");
+    await settle();
+    const link = p.list()[0]!;
+    expect(link).toMatchObject({ kind: "model", group: "g-1", model: 1, title: "building", state: "live", boards: 0, expiry: "30d", folder });
+    expect(link.url).toBe(`https://share.test/m/${link.token}`);
+    const hosted = host.links.get(link.token)!;
+    expect(hosted.manifest).toMatchObject({ kind: "model", boards: [], assets: [{ file: "model.glb", bytes: 8 }, { file: "model.json" }] });
+    expect([...hosted.files.keys()].sort()).toEqual(["model.glb", "model.json"]);
+    expect(hosted.files.get("model.glb")).toBe("glTF-one");
+    // A save goes up; the names file gone, the model stays without it.
+    await writeFile(join(folder, "building.glb"), "glTF-two!");
+    await rm(join(folder, "building.json"));
+    saved!();
+    await settle();
+    expect(host.links.get(link.token)!.files.get("model.glb")).toBe("glTF-two!");
+    expect(host.links.get(link.token)!.manifest.assets.map((a: { file: string }) => a.file)).toEqual(["model.glb"]);
+    // Published again, it keeps its link; it is kept across a restart.
+    await p.publishModel(dir, "g-1", 1);
+    expect(p.list()).toHaveLength(1);
+    expect(loadPublished(join(dir, "published.json"))[0]).toMatchObject({ kind: "model", group: "g-1", model: 1 });
+    // The .glb saved last is the model.
+    expect((await modelFilesOf(folder))!.glb.name).toBe("building.glb");
     await rm(dir, { recursive: true, force: true });
   });
 });

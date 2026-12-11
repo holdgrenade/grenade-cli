@@ -7,12 +7,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { basename, dirname, join } from "node:path";
-import { PUBLISHED_LINKS_MAX, SHARE_PLAN_FILE, type CanvasBoard, type PublishedLink, type PublishExpiry, type PublishScope, type ShareManifest } from "@grenade/protocol";
+import { PUBLISHED_LINKS_MAX, SHARE_MODEL_FILE, SHARE_MODEL_NAMES_FILE, SHARE_PLAN_FILE, type CanvasBoard, type PublishedLink, type PublishExpiry, type PublishScope, type ShareManifest } from "@grenade/protocol";
 import type { CanvasListing } from "../canvas/canvasFolder.js";
 import type { CanvasPick } from "../canvas/canvasService.js";
 import type { Logger } from "../log.js";
 import { boardsInScope, isExpired, linksOf, newSecrets, planTitleOf, referencedAssets, titleOf, tokenForLog, withExpiry, type PublishRecord } from "./publishPlan.js";
 import type { AssetFile } from "./publishFolder.js";
+import { MODEL_GLB_MAX_BYTES, MODEL_NAMES_MAX_BYTES, type ModelFile } from "./publishModel.js";
 import { loadPublished, savePublished } from "./publishStore.js";
 import type { ShareClient } from "./shareClient.js";
 
@@ -43,6 +44,14 @@ export interface PublisherDeps {
   readPlan?(path: string): Promise<Buffer | null>;
   /** Tells `onChange` whenever the file at `path` is saved. Returns how to stop. */
   watchPlan?(path: string, onChange: () => void): () => void;
+  /** A group's model folder (PROTOCOL.md "Publishing", Models); throws (a `CanvasError`) for one that is not served. */
+  modelFolderOf?(cwd: string, group: string, model: number): { cwd: string; folder: string };
+  /** A model folder's `.glb` and names file, or null with no `.glb`. */
+  modelFiles?(folder: string): Promise<{ glb: ModelFile; names?: ModelFile } | null>;
+  /** One of them, at most `max` bytes, or null. */
+  readModelFile?(folder: string, name: string, max: number): Promise<Buffer | null>;
+  /** Tells `onChange` whenever a model folder's files change. Returns how to stop. */
+  watchModel?(folder: string, onChange: () => void): () => void;
   /** The owner's name ("" for none), put in every manifest as who shared it (PROTOCOL.md "Comments"). */
   ownerName?: () => string;
   /** A link's comments, open and unread, for `PublishedLink.comments`. */
@@ -215,6 +224,53 @@ export class Publisher extends EventEmitter {
     return this.list();
   }
 
+  /**
+   * Publishes a group's 3D model, always as it is saved (PROTOCOL.md "Publishing", Models), or changes its link's
+   * expiry; `newLink` gives it a new address.
+   */
+  async publishModel(cwd: string, group: string, model: number, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]> {
+    if (!this.d.modelFolderOf || !this.d.modelFiles) throw new PublishError("This computer's Grenade does not publish 3D models.");
+    let place: { cwd: string; folder: string };
+    try {
+      place = this.d.modelFolderOf(cwd, group, model);
+    } catch (e) {
+      throw new PublishError(e instanceof Error ? e.message : String(e));
+    }
+    const files = await this.d.modelFiles(place.folder);
+    if (!files) throw new PublishError("That model has no .glb file to publish yet.");
+    if (files.glb.bytes > MODEL_GLB_MAX_BYTES) throw new PublishError(tooLarge(files.glb));
+    const now = this.now();
+    const existing = this.records.find((r) => r.kind === "model" && r.folder === place.folder);
+    if (existing && !newLink) {
+      let next: PublishRecord = existing;
+      if (expiry !== undefined && (expiry !== existing.expiry || isExpired(existing, now))) next = withExpiry(next, expiry, now);
+      if (next.state === "expired" && !isExpired(next, now)) next = { ...next, state: "uploading" };
+      this.replace(next);
+      this.save();
+      await this.follow(next.token);
+      this.schedule(next.token, 0);
+      this.changed();
+      return this.list();
+    }
+    if (!existing && this.records.length >= PUBLISHED_LINKS_MAX) throw new PublishError(`A computer keeps at most ${PUBLISHED_LINKS_MAX} links. Unpublish one first.`);
+    if (existing) await this.takeDown(existing);
+    const { token, key } = newSecrets(this.random);
+    const at = now.toISOString();
+    const record = withExpiry(
+      { token, key, kind: "model", cwd: place.cwd, folder: place.folder, group, model, title: modelTitleOf(files.glb.name),
+        scope: "newest", expiry: "never", created: at, updated: at, boards: 0, state: "uploading" },
+      expiry ?? existing?.expiry ?? "never",
+      now,
+    );
+    this.records.push(record);
+    this.save();
+    this.d.log.info("Published a 3D model", { folder: place.folder, link: tokenForLog(token) });
+    await this.follow(token);
+    this.schedule(token, 0);
+    this.changed();
+    return this.list();
+  }
+
   /** Points the link `token` at another canvas (one that moved), keeping its address; uploads from there at once. */
   private async repoint(
     token: string,
@@ -295,6 +351,12 @@ export class Publisher extends EventEmitter {
     if (isExpired(record, this.now())) return;
     if (record.kind === "plan") {
       const stop = this.d.watchPlan?.(planPathOf(record), () => this.schedule(token, PUBLISH_SETTLE_MS));
+      if (stop) live.stopWatch = stop;
+      this.schedule(token, 0);
+      return;
+    }
+    if (record.kind === "model") {
+      const stop = this.d.watchModel?.(record.folder, () => this.schedule(token, PUBLISH_SETTLE_MS));
       if (stop) live.stopWatch = stop;
       this.schedule(token, 0);
       return;
@@ -428,9 +490,50 @@ export class Publisher extends EventEmitter {
     };
   }
 
+  /** What a model's page shows now: its `.glb` as `model.glb`, and its names file as `model.json`, under the file's name. */
+  private async modelManifestOf(record: PublishRecord, live: Live): Promise<ShareManifest> {
+    const files = await this.d.modelFiles?.(record.folder);
+    if (!files) throw new PublishError("The model's .glb file is not there any more.");
+    if (files.glb.bytes > MODEL_GLB_MAX_BYTES) throw new PublishError(tooLarge(files.glb));
+    const cache = new Map<string, { bytes: Buffer; sha256: string }>();
+    const read = async (file: ModelFile, max: number) => {
+      const key = `${file.name}\n${file.mtimeMs}\n${file.bytes}`;
+      let entry = live.cache.get(key);
+      if (!entry) {
+        const bytes = await this.d.readModelFile?.(record.folder, file.name, max);
+        if (!bytes) return null;
+        entry = { bytes, sha256: sha256(bytes) };
+      }
+      cache.set(key, entry);
+      return entry;
+    };
+    const glb = await read(files.glb, MODEL_GLB_MAX_BYTES);
+    if (!glb) throw new PublishError("The model's .glb file could not be read.");
+    // A names file that is too large or gone leaves the model without names, as the app shows it then.
+    const names = files.names ? await read(files.names, MODEL_NAMES_MAX_BYTES) : null;
+    live.cache = cache;
+    live.files = new Map([[SHARE_MODEL_FILE, glb.bytes], ...(names ? [[SHARE_MODEL_NAMES_FILE, names.bytes] as [string, Buffer]] : [])]);
+    const title = modelTitleOf(files.glb.name);
+    if (title !== record.title) this.update(record.token, { title });
+    const owner = this.d.ownerName?.() ?? "";
+    return {
+      kind: "model",
+      title,
+      ...(owner ? { owner } : {}),
+      scope: "newest",
+      ...(record.expires ? { expires: record.expires } : {}),
+      boards: [],
+      assets: [
+        { file: SHARE_MODEL_FILE, bytes: glb.bytes.length, sha256: glb.sha256 },
+        ...(names ? [{ file: SHARE_MODEL_NAMES_FILE, bytes: names.bytes.length, sha256: names.sha256 }] : []),
+      ],
+    };
+  }
+
   /** What the page should show now: the boards of the scope, read, and the files they name. */
   private async manifestOf(record: PublishRecord, live: Live): Promise<ShareManifest> {
     if (record.kind === "plan") return this.planManifestOf(record, live);
+    if (record.kind === "model") return this.modelManifestOf(record, live);
     const cache = new Map<string, { bytes: Buffer; sha256: string }>();
     const files = new Map<string, Buffer>();
     const readOnce = async (key: string, read: () => Promise<Buffer | null>) => {
@@ -487,3 +590,10 @@ export class Publisher extends EventEmitter {
 function planPathOf(record: PublishRecord): string {
   return join(record.folder, record.file ?? SHARE_PLAN_FILE);
 }
+
+/** A model's title: its file's name without `.glb`. */
+function modelTitleOf(name: string): string {
+  return name.replace(/\.glb$/i, "").slice(0, 200) || "3D model";
+}
+
+const tooLarge = (glb: ModelFile) => `The model is ${(glb.bytes / 1024 / 1024).toFixed(1)} MB. A published model is at most ${MODEL_GLB_MAX_BYTES / 1024 / 1024} MB.`;

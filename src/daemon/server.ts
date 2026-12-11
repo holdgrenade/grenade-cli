@@ -7,7 +7,7 @@
 import { computerWord, daemonOs } from "../platform/computer.js";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { networkInterfaces } from "node:os";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -96,6 +96,8 @@ import { ShareClient, type Fetch } from "../publish/shareClient.js";
 import { CommentService } from "../publish/comments.js";
 import { OwnerName } from "../publish/owner.js";
 import { assetFiles, readAsset } from "../publish/publishFolder.js";
+import { modelFilesOf, readModelFile, watchModelFolder } from "../publish/publishModel.js";
+import { modelGroupFolderOf } from "../model/modelFolder.js";
 import { OFFICIAL_SHARE_URL, turnKindOf } from "@grenade/protocol";
 import { PromptStore } from "../prompts/promptStore.js";
 import { PromptTests } from "../prompts/promptTests.js";
@@ -218,7 +220,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
   const codexModels = readCodexModels(opts.codexDir ?? paths.codexDir);
   learnAgent("codex", codexModels.length > 0 ? { models: modelChoices(codexModels) } : {});
   const agents = agentList().map((a) => ((talkAgents as string[]).includes(a.kind) ? { ...a, talk: true as const } : a));
-  const info: DaemonInfo = { id: loadDaemonId(), name: opts.name ?? defaultName(), version: VERSION, os: daemonOs(), key: e2eKey.publicKey.toString("base64"), e2e: 1, inputSent: 1, conversations: 1, conversationDelete: 1, term: 1, forward: 1, folders: 1, board: 1, groupNames: 1, keptGroups: 1, sessionTitles: 1, resumeEnded: 1, continueOriginal: 1, voice: 1, canvas: 1, canvases: 1, canvasFiles: 1, canvasParts: 1, limits: 1, connectors: 1, plans: 1, todos: 1, projectTodos: 1, library: 1, libraryProjects: 1, changes: 1, browser: 1, ...(publishedPath ? { publish: 1 as const, comments: 1 as const } : {}), codexActivity: 1, ...(talkDir ? { talk: 1 as const, talkHistory: 1 as const, highlights: 1 as const } : {}), agents };
+  const info: DaemonInfo = { id: loadDaemonId(), name: opts.name ?? defaultName(), version: VERSION, os: daemonOs(), key: e2eKey.publicKey.toString("base64"), e2e: 1, inputSent: 1, conversations: 1, conversationDelete: 1, term: 1, forward: 1, folders: 1, board: 1, groupNames: 1, keptGroups: 1, sessionTitles: 1, resumeEnded: 1, continueOriginal: 1, voice: 1, canvas: 1, canvases: 1, canvasFiles: 1, canvasParts: 1, limits: 1, connectors: 1, plans: 1, todos: 1, projectTodos: 1, library: 1, libraryProjects: 1, changes: 1, browser: 1, ...(publishedPath ? { publish: 1 as const, publishModel: 1 as const, comments: 1 as const } : {}), codexActivity: 1, ...(talkDir ? { talk: 1 as const, talkHistory: 1 as const, highlights: 1 as const } : {}), agents };
   const allowPlainLan = opts.allowPlainLan === true;
   // Every agent starts with Grenade's hooks for this port: nothing in ~/.claude or ~/.codex has to change.
   const tmux = opts.tmux ?? createTmux({ agentFlags: {
@@ -532,6 +534,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
           return file ? Buffer.from(file.text, "utf8") : null;
         },
         watchPlan: (path, onChange) => watchPlanFile(path, onChange),
+        modelFolderOf: (cwd, group, model) => {
+          const allowed = canvas.groupCwd(cwd, group);
+          return { cwd: allowed, folder: posix.join(modelGroupFolderOf(allowed, group), `model-${model}`) };
+        },
+        modelFiles: modelFilesOf,
+        readModelFile,
+        watchModel: (folder, onChange) => watchModelFolder(folder, onChange),
         log,
       })
     : undefined;

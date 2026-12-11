@@ -18,6 +18,8 @@ export class ShareHostError extends Error {
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string | Uint8Array; signal: AbortSignal }) => Promise<{ status: number; ok: boolean; json(): Promise<unknown>; text(): Promise<string> }>;
 
 const TIMEOUT_MS = 30_000;
+/** A file gets this much longer per byte: a 25 MiB model has nine minutes, at 50 KB a second. */
+const SLOWEST_BYTES_PER_MS = 50;
 
 export class ShareClient {
   constructor(
@@ -29,14 +31,14 @@ export class ShareClient {
     return `${this.host.replace(/\/+$/, "")}${path}`;
   }
 
-  private async call(method: string, path: string, key: string, body?: string | Uint8Array, type?: string) {
+  private async call(method: string, path: string, key: string, body?: string | Uint8Array, type?: string, timeout = TIMEOUT_MS) {
     let response;
     try {
       response = await this.fetcher(this.url(path), {
         method,
         headers: { Authorization: `Bearer ${key}`, ...(type ? { "Content-Type": type } : {}) },
         ...(body !== undefined ? { body } : {}),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeout),
       });
     } catch {
       throw new ShareHostError("The share host did not answer.", 0);
@@ -62,7 +64,7 @@ export class ShareClient {
 
   async putFile(token: string, key: string, file: string, bytes: Uint8Array): Promise<void> {
     // An asset in a subfolder goes up at its path, each name encoded: `fonts/icons.woff2`.
-    await this.call("PUT", `/v1/c/${token}/f/${file.split("/").map(encodeURIComponent).join("/")}`, key, bytes, "application/octet-stream");
+    await this.call("PUT", `/v1/c/${token}/f/${file.split("/").map(encodeURIComponent).join("/")}`, key, bytes, "application/octet-stream", TIMEOUT_MS + Math.ceil(bytes.length / SLOWEST_BYTES_PER_MS));
   }
 
   /** A link's comment events after `after` (PROTOCOL.md "Comments"), oldest first, and the newest cursor. */

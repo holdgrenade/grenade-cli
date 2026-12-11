@@ -10,7 +10,7 @@ import { expiresAt, isShareAssetPath, shareUrlFor, type CanvasBoard, type Publis
 export interface PublishRecord {
   token: string;
   key: string;
-  kind: "canvas" | "plan";
+  kind: "canvas" | "plan" | "model";
   cwd: string;
   /** The canvas folder; for a plan, the plan file's folder. */
   folder: string;
@@ -20,6 +20,8 @@ export interface PublishRecord {
   /** Which group's canvas, when it was published as one. */
   group?: string;
   canvas?: string;
+  /** Which of the group's models (`model-2` is 2), with `group`, for a model (PROTOCOL.md "Publishing", Models). */
+  model?: number;
   title: string;
   scope: PublishScope;
   expiry: PublishExpiry;
@@ -97,6 +99,7 @@ export function linkOf(record: PublishRecord, host: string): PublishedLink {
     cwd: record.cwd,
     folder: record.folder,
     ...(record.group !== undefined && record.canvas !== undefined ? { group: record.group, canvas: record.canvas } : {}),
+    ...(record.kind === "model" && record.group !== undefined && record.model !== undefined ? { group: record.group, model: record.model } : {}),
     ...(record.sessionId !== undefined && record.file !== undefined ? { sessionId: record.sessionId, file: record.file } : {}),
     title: record.title,
     url: shareUrlFor(host, record.token, record.kind),

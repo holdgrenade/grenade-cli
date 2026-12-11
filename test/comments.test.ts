@@ -220,7 +220,7 @@ describe("comments on a connection", () => {
   function connect(comments?: CommentsPort, owner?: OwnerPort) {
     const out: DaemonFrame[] = [];
     const registry = Object.assign(new EventEmitter(), { list: () => [], get: () => undefined, unsubscribe() {} });
-    const publish = Object.assign(new EventEmitter(), { list: () => [link], publishCanvas: async () => [], publishPlan: async () => [], remove: async () => [] }) as unknown as PublishPort;
+    const publish = Object.assign(new EventEmitter(), { list: () => [link], publishCanvas: async () => [], publishPlan: async () => [], publishModel: async () => [], remove: async () => [] }) as unknown as PublishPort;
     const conn = new Connection({
       registry: registry as never,
       attachments: { save: async () => ({ path: "", bytes: 0 }) },

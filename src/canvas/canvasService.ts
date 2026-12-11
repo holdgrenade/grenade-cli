@@ -52,6 +52,13 @@ export class CanvasService {
     return groupCanvasFolderOf(cwd, pick.group, pick.canvas);
   }
 
+  /** The folder `cwd` names, normalized, for a group the daemon lists: what a group's model folder is under (PROTOCOL.md "Publishing", Models). Throws as `folderOf` does. */
+  groupCwd(cwd: string, group: string): string {
+    const allowed = this.allowedCwd(cwd);
+    this.listedGroup(group);
+    return allowed;
+  }
+
   /** A group's canvases (`canvases`), with the group's folder. */
   async canvases(cwd: string, group: string): Promise<{ folder: string; canvases: CanvasInfo[] }> {
     const allowed = this.allowedCwd(cwd);

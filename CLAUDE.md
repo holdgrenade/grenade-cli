@@ -47,7 +47,7 @@ grenade model [--session S]      # the folders the session saves a 3D model (.gl
 grenade canvas [--session S]     # the folders the session ($GRENADE_SESSION) draws boards in: its group's canvases, then a new one
 grenade todo add "<title>" [--text T] [--session S]  # add to the session's project's to-do list (every Claude Code and Codex session is told it can)
 grenade todo list [--session S]  # print the session's project's to-dos, open ones first
-grenade publish                  # canvases published to secret links: address, state, boards, what each shows
+grenade publish                  # canvases, plans and 3D models published to secret links: address, state, boards, what each shows
 grenade publish off <link>       # take a link down (its address or token); the page stops working at once
 grenade prompt test [session] [--kind permission|question|plan|all] [--wait 120]   # a test card on the phone; prints what it answered
 grenade talk "<words>"           # typed Talk: says the words as a `talk.say`, prints the rows that follow until the turn ends
