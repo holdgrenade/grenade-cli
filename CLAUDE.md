@@ -44,6 +44,8 @@ grenade push on [url] [--key K] [--at-mac S]   # send push notifications, also w
 grenade push auto                # the default: push while this Mac uses a relay for remote access, none otherwise
 grenade push off | status | test # test sends a notification to every phone that registered
 grenade model [--session S]      # the folders the session saves a 3D model (.glb) in for the Grenade Mac app to show: its group's, then a new one
+grenade model guide [furniture|example]   # how an agent makes a 3D model from a floor plan: the method, the plan file's format, a whole example
+grenade model build <name>.plan.json [--top view.svg] [--over plan.jpg] [--floor L]   # draws the plan file as <name>.glb and its names file beside it; prints each room's traced area against the plan's; --top is the model from above, over the plan image with --over
 grenade canvas [--session S]     # the folders the session ($GRENADE_SESSION) draws boards in: its group's canvases, then a new one
 grenade todo add "<title>" [--text T] [--session S]  # add to the session's project's to-do list (every Claude Code and Codex session is told it can)
 grenade todo list [--session S]  # print the session's project's to-dos, open ones first
