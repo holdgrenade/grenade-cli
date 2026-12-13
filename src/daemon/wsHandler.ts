@@ -20,6 +20,7 @@ import { ModelSwitchError } from "../models/claudeModelSwitch.js";
 import type { ConnectorsFrame, PlanLimit, VoiceFrame } from "@grenade/protocol";
 import { VoiceError, type MintedToken } from "../voice/voiceProvider.js";
 import { CANVAS_SUBSCRIPTIONS_MAX, type CanvasFrame, type CanvasInfo } from "@grenade/protocol";
+import { ModelError } from "../model/modelService.js";
 import { CanvasError, type CanvasPick, type CanvasReply } from "../canvas/canvasService.js";
 import { boardTooLargeWhole, canvasFileTooLarge } from "../canvas/boardListing.js";
 import type { PublishedLink, PublishExpiry, PublishScope } from "@grenade/protocol";
@@ -218,6 +219,14 @@ export interface TalkPort {
 }
 
 /** Highlights (PROTOCOL.md "Highlights"); `HighlightsService` in the daemon. */
+/** 3D models' pictures (PROTOCOL.md "3D models", "Pictures"): `ModelService`. */
+export interface Models3DPort {
+  put(a: { cwd: string; group: string; model: number }, bytes: number, width: number, height: number, data: Buffer): Promise<void>;
+  picture(a: { cwd: string; group: string; model: number }, saved?: string): Promise<{ cwd: string; group: string; model: number; saved: string; mime: string; width: number; height: number; data: Buffer } | null>;
+  on(event: "pictured", listener: (p: { cwd: string; group: string; model: number; saved: string }) => void): unknown;
+  off(event: "pictured", listener: (p: { cwd: string; group: string; model: number; saved: string }) => void): unknown;
+}
+
 export interface HighlightsPort {
   /** A kept picture, or null when it is not here. */
   image(id: string): Promise<{ mime: string; width: number; height: number; data: Buffer } | null>;
@@ -338,6 +347,8 @@ export interface ConnectionDeps {
   talk?: TalkPort;
   /** Highlights on the feed's finished rows. Absent means this daemon keeps none (no `highlights: 1`) and answers their frames with `bad_frame`. */
   highlights?: HighlightsPort;
+  /** 3D models' pictures. Absent means this daemon keeps none (no `modelCards: 1`) and answers their frames with `bad_frame`. */
+  models3d?: Models3DPort;
   /** An agent's browser commands (PROTOCOL.md "Agent browser"). Absent means this daemon passes none (no `browser: 1`). */
   browser?: BrowserBridge;
   /** The socket came from this computer (loopback): only such a connection may say `browser.host`. */
@@ -410,6 +421,7 @@ export class Connection {
   private readonly onPrompt = (f: PromptFrame | PromptClosedFrame) => this.send(f);
   /** This client sent `talk.thread`, so it hears of every new row, of the agent being busy and of a new day or agent. */
   private watchesTalk = false;
+  private readonly onModelPictured = (p: { cwd: string; group: string; model: number; saved: string }) => this.send({ type: "model.pictured", ...p });
   private readonly onTalkEntry = (entry: TalkEntry) => this.send({ type: "talk.entry", entry });
   private readonly onTalkBusy = (busy: boolean) => this.send({ type: "talk.busy", busy });
   private readonly onTalkThread = (frame: TalkThreadFrame) => this.send(frame);
@@ -498,6 +510,7 @@ export class Connection {
       this.d.registry.off("updated", this.onUpdated);
       this.d.registry.off("removed", this.onRemoved);
       this.d.registry.off("screen", this.onScreen);
+      this.d.models3d?.off("pictured", this.onModelPictured);
       this.d.prompts?.off("opened", this.onPrompt);
       this.d.prompts?.off("closed", this.onPrompt);
       this.d.activity?.off("activity", this.onActivity);
@@ -555,6 +568,7 @@ export class Connection {
     this.d.registry.on("updated", this.onUpdated);
     this.d.registry.on("removed", this.onRemoved);
     this.d.registry.on("screen", this.onScreen);
+    this.d.models3d?.on("pictured", this.onModelPictured);
     this.d.log.info(`Phone connected: ${frame.client.name}`, { platform: frame.client.platform });
     this.send({ type: "welcome", protocol: PROTOCOL_VERSION, daemon: this.d.daemon });
     this.send({ type: "sessions", sessions: this.d.registry.list() });
@@ -753,6 +767,9 @@ export class Connection {
       case "highlight.image":
       case "highlight.remove":
         return this.handleHighlight(frame);
+      case "model.picture":
+      case "model.picture.put":
+        return this.handleModel(frame);
       case "plan.subscribe":
       case "plan.unsubscribe":
       case "plan.write":
@@ -1017,6 +1034,23 @@ export class Connection {
     }
     if (!highlights) return this.fail("bad_frame", "this daemon keeps no highlights", frame.type);
     if (!(await highlights.remove(frame.row, frame.highlight))) return this.fail("bad_frame", "That row has no such picture.", frame.type);
+  }
+
+  /** The model frames (PROTOCOL.md "3D models", "Pictures"): a picture a client drew is kept, or one is read. */
+  private async handleModel(frame: Extract<ClientFrame, { type: "model.picture" | "model.picture.put" }>): Promise<void> {
+    const models = this.d.models3d;
+    const id = frame.type === "model.picture" ? frame.id : undefined;
+    if (!models) return this.fail("bad_frame", "this daemon keeps no pictures of models", frame.type, false, id);
+    const address = { cwd: frame.cwd, group: frame.group, model: frame.model };
+    try {
+      if (frame.type === "model.picture.put") return await models.put(address, frame.bytes, frame.width, frame.height, Buffer.from(frame.data, "base64"));
+      const picture = await models.picture(address, frame.saved);
+      if (!picture) return this.fail("bad_frame", "No picture of that model is kept.", frame.type, false, frame.id);
+      return this.send({ type: "model.picture", id: frame.id, cwd: picture.cwd, group: picture.group, model: picture.model, saved: picture.saved, mime: picture.mime, width: picture.width, height: picture.height, data: picture.data.toString("base64") });
+    } catch (e) {
+      if (e instanceof ModelError) return this.fail("bad_frame", e.message, frame.type, false, id);
+      throw e;
+    }
   }
 
   private stopWatchingTalk(): void {

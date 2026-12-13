@@ -35,6 +35,8 @@ export const paths = {
   // Typed Talk: the day files and the work folder agents run in, and which agent answers.
   talk: join(GRENADE_DIR, "talk"),
   highlights: join(GRENADE_DIR, "highlights"),
+  // The pictures of 3D models a client drew (PROTOCOL.md "3D models", "Pictures").
+  models: join(GRENADE_DIR, "models"),
   // Codex's plans, kept in files of the daemon's own so they can be shown and edited (PROTOCOL.md "Plans").
   plans: join(GRENADE_DIR, "plans"),
   talkSettings: join(GRENADE_DIR, "talk.json"),

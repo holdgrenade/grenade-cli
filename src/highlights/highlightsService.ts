@@ -16,6 +16,7 @@ import { basename, join } from "node:path";
 import { boardNameOf, boardTitleOf, type ActivityEntry, type HighlightTile, type Highlights, type Session, type TalkEntry } from "@grenade/protocol";
 import { readHead } from "../canvas/canvasFolder.js";
 import type { RecordedBoard } from "../canvas/canvasWork.js";
+import type { RecordedModel } from "../model/modelWork.js";
 import type { Logger } from "../log.js";
 import { gatherHighlights, shippedTiles } from "./gatherHighlights.js";
 import { highlightIdOf } from "./highlightId.js";
@@ -42,6 +43,8 @@ export interface HighlightsDeps {
   entriesOf(id: string): ActivityEntry[];
   /** The boards the session saved between two times (ms): `CanvasWork.savedBoards`, the canvas card's record. */
   boardsOf(sessionId: string, from: number, to: number): RecordedBoard[];
+  /** The 3D models the session saved between two times (ms): `ModelWork.savedModels`, the model card's record. */
+  modelsOf?(sessionId: string, from: number, to: number): RecordedModel[];
   talk: { setHighlights(rowId: string, highlights: Highlights | undefined): TalkEntry | undefined; row(id: string): TalkEntry | undefined };
   pictures: PictureStore;
   /** `<GRENADE_HOME>/attachments`. */
@@ -143,6 +146,7 @@ export class HighlightsService {
     const turn = entriesInTurn(all, fromIso, toIso);
     const found: HighlightTile[] = [];
     found.push(...(await this.boards(session, fromIso, toIso).catch(() => [])));
+    found.push(...this.models(sessionId, fromIso, toIso));
     found.push(...(await this.screens(sessionId, start?.offset, fromIso, toIso, turn).catch(() => [])));
     found.push(...(await this.yours(sessionId, fromIso, toIso, turn).catch(() => [])));
     found.push(...shippedTiles(turn, highlightIdOf));
@@ -194,6 +198,22 @@ export class HighlightsService {
       });
     }
     return tiles;
+  }
+
+  /** The 3D models the session saved in the window, each once, as it was last saved (PROTOCOL.md "3D models"). */
+  private models(sessionId: string, from: string, to: string): HighlightTile[] {
+    const last = new Map<string, RecordedModel>();
+    for (const m of this.d.modelsOf?.(sessionId, Date.parse(from), Date.parse(to)) ?? []) last.set(m.folder, m);
+    return [...last.values()].map((m) => ({
+      id: highlightIdOf(`model:${m.folder}`),
+      kind: "model",
+      at: m.saved,
+      caption: `${m.name} · ${m.objects} object${m.objects === 1 ? "" : "s"}`.slice(0, 200),
+      cwd: m.cwd,
+      group: m.group,
+      model: m.model,
+      saved: m.saved,
+    }));
   }
 
   /** The pictures the agent took or was shown in the window, kept as copies. */

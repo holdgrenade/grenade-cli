@@ -10,11 +10,14 @@ import {
   LIBRARY_ADDED_MAX,
   LIBRARY_ITEMS_MAX,
   LIBRARY_KIND_CANVAS,
+  LIBRARY_KIND_MODEL,
   LIBRARY_KIND_PLAN,
   LIBRARY_PLAN_PLANNING,
   LIBRARY_TITLE_MAX,
+  modelNameOf,
   type KeptGroup,
   type LibraryItem,
+  type Model3DFacts,
   type Session,
 } from "@grenade/protocol";
 
@@ -91,6 +94,32 @@ export function canvasItem(found: FoundCanvas, now: GroupsNow): LibraryItem {
     canvas: found.canvas,
     boards: found.files.length,
     revisions: revisionsOf(found.files),
+  };
+}
+
+/** What the store found of one 3D model: its folder, its number among its group's, and its facts. */
+export interface FoundModel {
+  folder: string;
+  cwd: string;
+  group: string;
+  model: number;
+  facts: Model3DFacts;
+}
+
+export function modelItem(found: FoundModel, now: GroupsNow): LibraryItem {
+  return {
+    kind: LIBRARY_KIND_MODEL,
+    id: `model:${found.folder}`,
+    title: modelNameOf(found.facts.file).slice(0, LIBRARY_TITLE_MAX),
+    cwd: found.cwd,
+    group: found.group,
+    ...groupStateOf(found.group, now),
+    modified: found.facts.saved,
+    model: found.model,
+    file: found.facts.file,
+    objects: found.facts.objects,
+    ...(found.facts.spaces ? { spaces: found.facts.spaces } : {}),
+    bytes: found.facts.bytes,
   };
 }
 

@@ -24,13 +24,17 @@ import {
   type LibraryFrame,
   type LibraryItem,
   type LibraryPlanFrame,
+  type Model3DFacts,
   type Session,
   type SessionPlan,
 } from "@grenade/protocol";
 import { canvasFolderOf, groupCwdOf, normalizeCwd, projectOf } from "../canvas/canvasAccess.js";
 import { listCanvas, readHead, type HeadCache } from "../canvas/canvasFolder.js";
 import type { Logger } from "../log.js";
-import { canvasItem, cwdIn, libraryList, planFilesIn, planItem, type FoundCanvas, type FoundPlan, type GroupRecord, type GroupsNow, type PlanRecord } from "./libraryItems.js";
+import { readModel } from "../model/glbFacts.js";
+import { MODEL_FOLDER, modelNumberOf } from "../model/modelFolder.js";
+import { modelFilesOf } from "../publish/publishModel.js";
+import { canvasItem, cwdIn, libraryList, modelItem, planFilesIn, planItem, type FoundCanvas, type FoundModel, type FoundPlan, type GroupRecord, type GroupsNow, type PlanRecord } from "./libraryItems.js";
 
 /** How often the store looks again while a client follows the list: boards saved and plans written fire no event. */
 export const LIBRARY_POLL_MS = 5000;
@@ -106,6 +110,8 @@ export class LibraryStore {
 
   private readonly heads: HeadCache = new Map();
   private readonly firstHeads = new Map<string, string>();
+  /** Each model folder's facts, by the files they were read from. */
+  private readonly models = new Map<string, { key: string; facts: Model3DFacts }>();
   private readonly planTexts = new Map<string, { key: string; title: string; preview: string }>();
   private conversationProjects: { at: number; folders: string[] } | undefined;
   private saveTimer: unknown;
@@ -312,7 +318,11 @@ export class LibraryStore {
     const sessions = this.d.registry.list();
     const now: GroupsNow = { sessions, kept: this.d.kept(), remembered: this.groups };
     const found: FoundCanvas[] = [];
-    for (const cwd of await this.projectFolders(sessions, now.kept)) found.push(...(await this.canvasesIn(cwd)));
+    const models: FoundModel[] = [];
+    for (const cwd of await this.projectFolders(sessions, now.kept)) {
+      found.push(...(await this.canvasesIn(cwd)));
+      models.push(...(await this.modelsIn(cwd)));
+    }
     this.found = found;
     const planning = new Set(sessions.flatMap((s) => (s.status !== "gone" && s.plan?.planning && s.plan.file ? [s.plan.file] : [])));
     const plans: FoundPlan[] = [];
@@ -320,7 +330,7 @@ export class LibraryStore {
       const plan = await this.readPlan(record);
       if (plan) plans.push(plan);
     }
-    const list = libraryList([...found.map((c) => canvasItem(c, now)), ...plans.map((p) => planItem(p, now, planning))]);
+    const list = libraryList([...found.map((c) => canvasItem(c, now)), ...models.map((m) => modelItem(m, now)), ...plans.map((p) => planItem(p, now, planning))]);
     this.items = list.items;
     this.truncated = list.truncated === true;
     return this.items;
@@ -376,6 +386,34 @@ export class LibraryStore {
     }
     const shared = await this.canvasAt(root, cwd, CANVAS_SHARED);
     if (shared) out.push(shared);
+    return out;
+  }
+
+  /** The 3D models under one project folder (PROTOCOL.md "3D models"): each group folder's `model-<n>` that holds a `.glb`, read again only when its file changed. */
+  private async modelsIn(cwd: string): Promise<FoundModel[]> {
+    const root = join(cwd, MODEL_FOLDER);
+    const rootInfo = await lstat(root).catch(() => null);
+    if (!rootInfo?.isDirectory()) return [];
+    const out: FoundModel[] = [];
+    for (const g of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (!g.isDirectory() || g.name.startsWith(".")) continue;
+      for (const m of await readdir(join(root, g.name), { withFileTypes: true }).catch(() => [])) {
+        const model = m.isDirectory() ? modelNumberOf(m.name) : null;
+        if (model === null) continue;
+        const folder = join(root, g.name, m.name);
+        const files = await modelFilesOf(folder);
+        if (!files) continue;
+        const key = `${files.glb.name}\n${files.glb.mtimeMs}\n${files.glb.bytes}\n${files.names?.mtimeMs ?? 0}`;
+        let read = this.models.get(folder);
+        if (read?.key !== key) {
+          const facts = (await readModel(folder))?.facts;
+          if (!facts) continue;
+          read = { key, facts };
+          this.models.set(folder, read);
+        }
+        out.push({ folder, cwd, group: g.name, model, facts: read.facts });
+      }
+    }
     return out;
   }
 
