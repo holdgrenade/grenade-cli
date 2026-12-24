@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { KeptGroup, Session, SessionPlan } from "@grenade/protocol";
-import { canvasItem, cwdIn, groupStateOf, libraryList, planFilesIn, revisionsOf } from "../src/library/libraryItems.js";
+import { LibraryFrame, type KeptGroup, type LibraryItem, type Session, type SessionPlan } from "@grenade/protocol";
+import { canvasItem, cwdIn, groupStateOf, libraryList, planFilesIn, revisionsOf, tableItem } from "../src/library/libraryItems.js";
 import { LibraryError, LibraryStore } from "../src/library/libraryStore.js";
 import { silentLogger } from "../src/log.js";
 
@@ -60,6 +60,13 @@ function setUp() {
 }
 
 describe("libraryItems", () => {
+  it("writes a table as the protocol's fixture has it", () => {
+    const fixture = (JSON.parse(readFileSync(join(import.meta.dirname, "../../grenade-protocol/fixtures/daemon.library.tables.json"), "utf8")) as { items: LibraryItem[] }).items[0]!;
+    const now = { sessions: [s("gr-a", "g-cb1048", fixture.cwd, { groupName: "Rooms export" })], kept: [], remembered: new Map() };
+    const facts = { file: fixture.file!, rows: fixture.rows!, columns: fixture.columns!, bytes: fixture.bytes!, saved: fixture.modified, peek: fixture.peek! };
+    expect(tableItem({ folder: fixture.id.slice("table:".length), cwd: fixture.cwd, group: "g-cb1048", table: 1, facts }, now)).toEqual(fixture);
+  });
+
   it("counts each revision once and the boards without one as one more", () => {
     expect(revisionsOf(["R1A · a.html", "R1B · b.html", "R2A · c.html", "notes.html", "old.html"])).toBe(3);
   });
@@ -102,6 +109,26 @@ describe("LibraryStore", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "canvas", title: "Pricing page", cwd: project, group: "g-1", groupName: "Website", groupState: "gone", canvas: "canvas-1", boards: 3, revisions: 2 });
     expect(library.standIns().some((x) => x.group === "g-1" && x.cwd === project)).toBe(true);
+    library.stop();
+  });
+
+  it("lists a group's tables: one saved in its folder and one kept elsewhere, each with its facts", async () => {
+    const { registry, project, store } = setUp();
+    const tables = join(project, ".grenade", "table", "g-1");
+    mkdirSync(join(tables, "table-1"), { recursive: true });
+    mkdirSync(join(tables, "table-2"));
+    mkdirSync(join(tables, "table-3"));
+    mkdirSync(join(project, "data"));
+    writeFileSync(join(tables, "table-1", "rooms.csv"), "room,seats\nOffice 201,4\nOffice 202,6\n");
+    writeFileSync(join(project, "data", "prices.tsv"), "room\tprice\nOffice 201\t32\n");
+    writeFileSync(join(tables, "table-2", ".source"), "data/prices.tsv\n");
+    registry.set(s("gr-a", "g-1", project, { groupName: "Website" }));
+    const library = store();
+    const items = (await library.frame()).items.filter((i) => i.kind === "table").sort((a, b) => a.table! - b.table!);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ id: `table:${join(tables, "table-1")}`, title: "rooms", cwd: project, group: "g-1", groupName: "Website", groupState: "live", table: 1, file: "rooms.csv", rows: 2, columns: 2, bytes: 37, peek: { head: ["room", "seats"], rows: [["Office 201", "4"], ["Office 202", "6"]] } });
+    expect(items[1]).toMatchObject({ id: `table:${join(tables, "table-2")}`, title: "prices", table: 2, file: "prices.tsv", rows: 1, columns: 2 });
+    expect(LibraryFrame.safeParse({ type: "library", items }).success).toBe(true);
     library.stop();
   });
 

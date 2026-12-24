@@ -1,12 +1,13 @@
 /**
- * Pure: what every agent session Grenade starts is told about Grenade (its canvas, its to-dos and, on a Mac, its
- * browser), and how each agent is told. Claude Code gets it as `--append-system-prompt` (`claudeHookFlags`); Codex as
+ * Pure: what every agent session Grenade starts is told about Grenade (its canvas, its to-dos, its tables and, on a
+ * Mac, its browser and 3D models), and how each agent is told. Claude Code gets it as `--append-system-prompt` (`claudeHookFlags`); Codex as
  * `-c developer_instructions=…` (`codexInstructionsFlag`), after the developer instructions the user set in Codex's
  * own config, which the flag would otherwise replace. Without it Codex never knew the canvas existed (2026-11-09).
  */
 import { BROWSER_INSTRUCTIONS } from "../browser/browserPrompt.js";
 import { CANVAS_INSTRUCTIONS } from "../canvas/canvasPrompt.js";
 import { MODEL_INSTRUCTIONS } from "../model/modelPrompt.js";
+import { TABLE_INSTRUCTIONS } from "../table/tablePrompt.js";
 import { TODO_INSTRUCTIONS } from "../todos/todoPrompt.js";
 import { shellQuote } from "../hooks/shellQuote.js";
 
@@ -16,14 +17,14 @@ import { shellQuote } from "../hooks/shellQuote.js";
  * person approves it, in the terminal or on a phone's card.
  */
 export const CODEX_SANDBOX_INSTRUCTIONS = [
-  "Your sandbox has no network, so the `grenade` commands above (`grenade canvas`, `grenade todo`, `grenade browser`, `grenade model`)",
+  "Your sandbox has no network, so the `grenade` commands above (`grenade canvas`, `grenade todo`, `grenade table`, `grenade browser`, `grenade model`)",
   "cannot reach Grenade from inside it: run each of them with escalated permissions (outside the sandbox) from the",
   "start. They only talk to Grenade on this computer.",
 ].join("\n");
 
 /** What a session of either agent is told about Grenade. `mac`: the Grenade app's browser and 3D model tool are there too. */
 export function grenadeInstructions(mac: boolean): string {
-  const shared = `${CANVAS_INSTRUCTIONS}\n\n${TODO_INSTRUCTIONS}`;
+  const shared = `${CANVAS_INSTRUCTIONS}\n\n${TODO_INSTRUCTIONS}\n\n${TABLE_INSTRUCTIONS}`;
   return mac ? `${BROWSER_INSTRUCTIONS}\n\n${shared}\n\n${MODEL_INSTRUCTIONS}` : shared;
 }
 

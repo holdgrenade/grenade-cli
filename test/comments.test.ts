@@ -98,6 +98,23 @@ describe("the comment service", () => {
     expect(make().threads(TOKEN)[0]!.comments).toHaveLength(2);
   });
 
+  it("keeps a comment on a table's cell with its anchor, and hands it to a client whole", async () => {
+    const post = JSON.parse(await readFile(join(import.meta.dirname, "../../grenade-protocol/fixtures/http.share.comment.post.cell.json"), "utf8")) as { text: string; anchor: ShareCommentEvent["anchor"] };
+    const first = host.add("comment", { anchor: post.anchor!, text: post.text });
+    host.add("comment", { anchor: { kind: "cell", column: "available" }, text: "yes / no instead" });
+    const service = make();
+    await service.pull(TOKEN);
+    const frame = service.frame(TOKEN, "c_1");
+    expect(DaemonFrame.safeParse(frame).success).toBe(true);
+    expect(frame.threads.map((t) => t.anchor)).toEqual([{ kind: "cell", column: "available" }, { kind: "cell", row: 4, key: "Conference 209", column: "price_hr", value: "95" }]);
+    await service.reply(TOKEN, first.id, "It is, fixed.");
+    await service.resolve(TOKEN, first.id, true);
+    expect(host.posts.map((p) => p.kind)).toEqual(["reply", "resolve"]);
+    const thread = service.threads(TOKEN).find((t) => t.id === first.id)!;
+    expect(thread).toMatchObject({ resolved: true, anchor: { kind: "cell", row: 4 } });
+    expect(make().threads(TOKEN).find((t) => t.id === first.id)!.anchor).toEqual(post.anchor);
+  });
+
   it("asks a watched link every 15 s, the others every 2 minutes, an expired one never", async () => {
     links.push({ token: "9pLm0QwErTy7_-ab", key: KEY, live: true }, { token: "ExpiredExpired00", key: KEY, live: false });
     const service = make();

@@ -1,5 +1,5 @@
 /**
- * The Library's items (PROTOCOL.md "Library"), from what the store found: which group a canvas or plan came from and
+ * The Library's items (PROTOCOL.md "Library"), from what the store found: which group a canvas, plan, model or table came from and
  * where that group stands, a canvas's counts, the list's order and cap. Pure.
  */
 import {
@@ -12,13 +12,16 @@ import {
   LIBRARY_KIND_CANVAS,
   LIBRARY_KIND_MODEL,
   LIBRARY_KIND_PLAN,
+  LIBRARY_KIND_TABLE,
   LIBRARY_PLAN_PLANNING,
   LIBRARY_TITLE_MAX,
   modelNameOf,
+  tableNameOf,
   type KeptGroup,
   type LibraryItem,
   type Model3DFacts,
   type Session,
+  type TableFacts,
 } from "@grenade/protocol";
 
 /** A group the Library remembers: its folder and the name the user gave it, kept after it ended. */
@@ -120,6 +123,33 @@ export function modelItem(found: FoundModel, now: GroupsNow): LibraryItem {
     objects: found.facts.objects,
     ...(found.facts.spaces ? { spaces: found.facts.spaces } : {}),
     bytes: found.facts.bytes,
+  };
+}
+
+/** What the store found of one table: its folder, its number among its group's, and its facts. */
+export interface FoundTable {
+  folder: string;
+  cwd: string;
+  group: string;
+  table: number;
+  facts: TableFacts;
+}
+
+export function tableItem(found: FoundTable, now: GroupsNow): LibraryItem {
+  return {
+    kind: LIBRARY_KIND_TABLE,
+    id: `table:${found.folder}`,
+    title: tableNameOf(found.facts.file).slice(0, LIBRARY_TITLE_MAX),
+    cwd: found.cwd,
+    group: found.group,
+    ...groupStateOf(found.group, now),
+    modified: found.facts.saved,
+    table: found.table,
+    file: found.facts.file,
+    rows: found.facts.rows,
+    columns: found.facts.columns,
+    bytes: found.facts.bytes,
+    ...(found.facts.peek ? { peek: found.facts.peek } : {}),
   };
 }
 

@@ -6,12 +6,15 @@ import { unreachableMessage } from "../src/cli/controlClient.js";
 import { BROWSER_INSTRUCTIONS } from "../src/browser/browserPrompt.js";
 import { CANVAS_INSTRUCTIONS } from "../src/canvas/canvasPrompt.js";
 import { MODEL_INSTRUCTIONS } from "../src/model/modelPrompt.js";
+import { TABLE_INSTRUCTIONS } from "../src/table/tablePrompt.js";
 import { TODO_INSTRUCTIONS } from "../src/todos/todoPrompt.js";
 
 describe("grenadeInstructions", () => {
-  it("tells every agent about the canvas and the to-dos, and on a Mac the browser first and the 3D model last", () => {
-    expect(grenadeInstructions(false)).toBe(`${CANVAS_INSTRUCTIONS}\n\n${TODO_INSTRUCTIONS}`);
-    expect(grenadeInstructions(true)).toBe(`${BROWSER_INSTRUCTIONS}\n\n${CANVAS_INSTRUCTIONS}\n\n${TODO_INSTRUCTIONS}\n\n${MODEL_INSTRUCTIONS}`);
+  it("tells every agent about the canvas, the to-dos and tables, and on a Mac the browser first and the 3D model last", () => {
+    expect(grenadeInstructions(false)).toBe(`${CANVAS_INSTRUCTIONS}\n\n${TODO_INSTRUCTIONS}\n\n${TABLE_INSTRUCTIONS}`);
+    expect(grenadeInstructions(true)).toBe(`${BROWSER_INSTRUCTIONS}\n\n${CANVAS_INSTRUCTIONS}\n\n${TODO_INSTRUCTIONS}\n\n${TABLE_INSTRUCTIONS}\n\n${MODEL_INSTRUCTIONS}`);
+    expect(TABLE_INSTRUCTIONS).toContain("`grenade table`");
+    expect(TABLE_INSTRUCTIONS).toContain("`grenade table show <path>`");
   });
 
   it("names Codex's file tool for boards, not only Claude Code's", () => {

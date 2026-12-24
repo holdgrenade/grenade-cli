@@ -118,6 +118,10 @@ import { CanvasWork } from "../canvas/canvasWork.js";
 import { ModelWork } from "../model/modelWork.js";
 import { ModelService } from "../model/modelService.js";
 import { ModelPictureStore } from "../model/modelPictures.js";
+import { TableWork } from "../table/tableWork.js";
+import { TableService } from "../table/tableService.js";
+import { readFilePart, tableFileOf, watchTableFolder } from "../table/tableFile.js";
+import { tableGroupFolderOf } from "../table/tableFolder.js";
 import { PictureStore } from "../highlights/pictureStore.js";
 import { TalkTools } from "../talk/talkTools.js";
 import { diskPlanFiles, PlanTracker, watchPlanFile } from "../plans/planTracker.js";
@@ -225,7 +229,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
   const codexModels = readCodexModels(opts.codexDir ?? paths.codexDir);
   learnAgent("codex", codexModels.length > 0 ? { models: modelChoices(codexModels) } : {});
   const agents = agentList().map((a) => ((talkAgents as string[]).includes(a.kind) ? { ...a, talk: true as const } : a));
-  const info: DaemonInfo = { id: loadDaemonId(), name: opts.name ?? defaultName(), version: VERSION, os: daemonOs(), key: e2eKey.publicKey.toString("base64"), e2e: 1, inputSent: 1, conversations: 1, conversationDelete: 1, term: 1, forward: 1, folders: 1, board: 1, groupNames: 1, keptGroups: 1, sessionTitles: 1, resumeEnded: 1, continueOriginal: 1, voice: 1, canvas: 1, canvases: 1, canvasFiles: 1, canvasParts: 1, limits: 1, connectors: 1, plans: 1, todos: 1, projectTodos: 1, library: 1, modelCards: 1, libraryProjects: 1, changes: 1, browser: 1, ...(publishedPath ? { publish: 1 as const, publishModel: 1 as const, comments: 1 as const } : {}), codexActivity: 1, ...(talkDir ? { talk: 1 as const, talkHistory: 1 as const, highlights: 1 as const } : {}), agents };
+  const info: DaemonInfo = { id: loadDaemonId(), name: opts.name ?? defaultName(), version: VERSION, os: daemonOs(), key: e2eKey.publicKey.toString("base64"), e2e: 1, inputSent: 1, conversations: 1, conversationDelete: 1, term: 1, forward: 1, folders: 1, board: 1, groupNames: 1, keptGroups: 1, sessionTitles: 1, resumeEnded: 1, continueOriginal: 1, voice: 1, canvas: 1, canvases: 1, canvasFiles: 1, canvasParts: 1, limits: 1, connectors: 1, plans: 1, todos: 1, projectTodos: 1, library: 1, modelCards: 1, tables: 1, libraryProjects: 1, changes: 1, browser: 1, ...(publishedPath ? { publish: 1 as const, publishModel: 1 as const, publishTable: 1 as const, comments: 1 as const } : {}), codexActivity: 1, ...(talkDir ? { talk: 1 as const, talkHistory: 1 as const, highlights: 1 as const } : {}), agents };
   const allowPlainLan = opts.allowPlainLan === true;
   // Every agent starts with Grenade's hooks for this port: nothing in ~/.claude or ~/.codex has to change.
   const tmux = opts.tmux ?? createTmux({ agentFlags: {
@@ -389,6 +393,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
   const modelWork = new ModelWork({ registry, activity, home: homedir(), log, afterCanvas: () => canvasWork.settled() });
   registry.on("updated", (s) => modelWork.statusChanged(s));
   registry.on("removed", (id) => modelWork.forget(id));
+  // The table card (PROTOCOL.md "The table card"): the same turns, for the group's tables; its entries follow the model's.
+  const tableWork = new TableWork({ registry, activity, home: homedir(), log, afterModels: () => modelWork.settled() });
+  registry.on("updated", (s) => tableWork.statusChanged(s));
+  registry.on("removed", (id) => tableWork.forget(id));
   /** A hook of a session's agent, for its git changes: what the tool call wrote or committed is the session's work. */
   const noteChangesHook = (session: string | null, body: string) => {
     if (!session || !registry.get(session)) return;
@@ -408,6 +416,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
       const p = JSON.parse(body || "{}") as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: unknown; cwd?: unknown };
       canvasWork.hook(session, p.hook_event_name, p.tool_name, p.tool_input, typeof p.cwd === "string" ? p.cwd : undefined);
       modelWork.hook(session, p.hook_event_name, p.tool_name, p.tool_input, typeof p.cwd === "string" ? p.cwd : undefined);
+      tableWork.hook(session, p.hook_event_name, p.tool_name, p.tool_input, typeof p.cwd === "string" ? p.cwd : undefined);
       refreshTurn(session);
     } catch {
       // Not JSON: the status hook answers that.
@@ -518,6 +527,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
   const canvas = new CanvasService(() => [...registry.list(), ...groupOrder.standIns(), ...library.standIns()], canvasWatcher);
   // 3D models' pictures (PROTOCOL.md "3D models", "Pictures"): drawn by a client, kept here, for the folders a canvas is served of.
   const models3d = new ModelService(() => [...registry.list(), ...groupOrder.standIns(), ...library.standIns()], new ModelPictureStore(opts.modelsDir ?? paths.models), homedir());
+  // Tables' files in parts (PROTOCOL.md "Tables", "Reading one"), for the folders a canvas is served of.
+  const tables = new TableService(() => [...registry.list(), ...groupOrder.standIns(), ...library.standIns()], homedir());
   // Canvases published to secret links (PROTOCOL.md "Publishing"): the daemon keeps each page up to date as boards are saved.
   // Comments on those links (PROTOCOL.md "Comments"), pulled from the share host, and the owner's name the pages show.
   const shareClient = new ShareClient(opts.shareUrl ?? process.env["GRENADE_SHARE_URL"] ?? OFFICIAL_SHARE_URL, opts.shareFetch);
@@ -553,6 +564,16 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
         modelFiles: modelFilesOf,
         readModelFile,
         watchModel: (folder, onChange) => watchModelFolder(folder, onChange),
+        tableFolderOf: (cwd, group, table) => {
+          const allowed = canvas.groupCwd(cwd, group);
+          return { cwd: allowed, folder: posix.join(tableGroupFolderOf(allowed, group), `table-${table}`) };
+        },
+        tableFile: tableFileOf,
+        readTable: async (path, max) => {
+          const read = await readFilePart(path, 0, max + 1);
+          return read && read.data.length === read.bytes && read.bytes <= max ? read.data : null;
+        },
+        watchTable: (folder, onChange) => watchTableFolder(folder, onChange),
         log,
       })
     : undefined;
@@ -1056,6 +1077,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
       ...(talk ? { talk } : {}),
       ...(highlights ? { highlights } : {}),
       models3d,
+      tables,
       // Port forwarding (PROTOCOL.md "Port forwarding"): sockets to this computer's loopback address only.
       forwardConnect: connectLoopback,
       openTerm(open) {

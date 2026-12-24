@@ -33,7 +33,7 @@ export function registerPublishCommand(program: Command, d: PublishCommandDeps):
 
 /** The token in a link's address, or the token itself. Pure. */
 export function tokenOf(link: string): string {
-  return /\/c\/([A-Za-z0-9_-]{16})/.exec(link)?.[1] ?? link.trim();
+  return /\/[cpmt]\/([A-Za-z0-9_-]{16})/.exec(link)?.[1] ?? link.trim();
 }
 
 /** One block per link, newest first. Pure. */

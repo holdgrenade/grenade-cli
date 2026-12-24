@@ -21,6 +21,7 @@ import type { ConnectorsFrame, PlanLimit, VoiceFrame } from "@grenade/protocol";
 import { VoiceError, type MintedToken } from "../voice/voiceProvider.js";
 import { CANVAS_SUBSCRIPTIONS_MAX, type CanvasFrame, type CanvasInfo } from "@grenade/protocol";
 import { ModelError } from "../model/modelService.js";
+import { TableError } from "../table/tableService.js";
 import { CanvasError, type CanvasPick, type CanvasReply } from "../canvas/canvasService.js";
 import { boardTooLargeWhole, canvasFileTooLarge } from "../canvas/boardListing.js";
 import type { PublishedLink, PublishExpiry, PublishScope } from "@grenade/protocol";
@@ -177,6 +178,8 @@ export interface PublishPort {
   publishPlan(sessionId: string, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]>;
   /** A group's 3D model (PROTOCOL.md "Publishing", Models). */
   publishModel(cwd: string, group: string, model: number, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]>;
+  /** A group's table (PROTOCOL.md "Publishing", Tables): `columns` names the columns the link shows, `allColumns` every one again. */
+  publishTable(cwd: string, group: string, table: number, show: { columns?: string[] | undefined; allColumns?: boolean | undefined }, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]>;
   remove(token: string): Promise<PublishedLink[]>;
   on(event: "changed", cb: (links: PublishedLink[]) => void): unknown;
   off(event: "changed", cb: (links: PublishedLink[]) => void): unknown;
@@ -219,6 +222,11 @@ export interface TalkPort {
 }
 
 /** Highlights (PROTOCOL.md "Highlights"); `HighlightsService` in the daemon. */
+/** A table's file in parts (PROTOCOL.md "Tables", "Reading one"): `TableService`. Rejects with `TableError`. */
+export interface TablesPort {
+  part(a: { cwd: string; group: string; table: number }, part?: number): Promise<{ cwd: string; group: string; table: number; file: string; saved: string; bytes: number; part: number; parts: number; data: Buffer }>;
+}
+
 /** 3D models' pictures (PROTOCOL.md "3D models", "Pictures"): `ModelService`. */
 export interface Models3DPort {
   put(a: { cwd: string; group: string; model: number }, bytes: number, width: number, height: number, data: Buffer): Promise<void>;
@@ -349,6 +357,8 @@ export interface ConnectionDeps {
   highlights?: HighlightsPort;
   /** 3D models' pictures. Absent means this daemon keeps none (no `modelCards: 1`) and answers their frames with `bad_frame`. */
   models3d?: Models3DPort;
+  /** Tables' files. Absent means this daemon reads none (no `tables: 1`) and answers `table.read` with `bad_frame`. */
+  tables?: TablesPort;
   /** An agent's browser commands (PROTOCOL.md "Agent browser"). Absent means this daemon passes none (no `browser: 1`). */
   browser?: BrowserBridge;
   /** The socket came from this computer (loopback): only such a connection may say `browser.host`. */
@@ -750,6 +760,7 @@ export class Connection {
       case "publish.canvas":
       case "publish.plan":
       case "publish.model":
+      case "publish.table":
       case "publish.remove":
         return this.handlePublish(frame);
       case "comments.list":
@@ -770,6 +781,8 @@ export class Connection {
       case "model.picture":
       case "model.picture.put":
         return this.handleModel(frame);
+      case "table.read":
+        return this.handleTable(frame);
       case "plan.subscribe":
       case "plan.unsubscribe":
       case "plan.write":
@@ -1053,6 +1066,19 @@ export class Connection {
     }
   }
 
+  /** `table.read` (PROTOCOL.md "Tables", "Reading one"): a part of a table's file, or `bad_frame` with the request's `id`. */
+  private async handleTable(frame: Extract<ClientFrame, { type: "table.read" }>): Promise<void> {
+    const tables = this.d.tables;
+    if (!tables) return this.fail("bad_frame", "this daemon reads no tables", frame.type, false, frame.id);
+    try {
+      const part = await tables.part({ cwd: frame.cwd, group: frame.group, table: frame.table }, frame.part);
+      return this.send({ type: "table.part", id: frame.id, cwd: part.cwd, group: part.group, table: part.table, file: part.file, saved: part.saved, bytes: part.bytes, part: part.part, parts: part.parts, data: part.data.toString("base64") });
+    } catch (e) {
+      if (e instanceof TableError) return this.fail("bad_frame", e.message, frame.type, false, frame.id);
+      throw e;
+    }
+  }
+
   private stopWatchingTalk(): void {
     if (!this.watchesTalk) return;
     this.d.talk?.off("entry", this.onTalkEntry);
@@ -1062,7 +1088,7 @@ export class Connection {
   }
 
   /** The publish frames (PROTOCOL.md "Publishing"): answered with every link and the request's `id`; a refusal is `bad_frame` with it. */
-  private async handlePublish(frame: Extract<ClientFrame, { type: "publish.list" | "publish.canvas" | "publish.plan" | "publish.model" | "publish.remove" }>): Promise<void> {
+  private async handlePublish(frame: Extract<ClientFrame, { type: "publish.list" | "publish.canvas" | "publish.plan" | "publish.model" | "publish.table" | "publish.remove" }>): Promise<void> {
     const publish = this.d.publish;
     if (!publish) return this.fail("bad_frame", "this daemon publishes nothing", frame.type, false, frame.id);
     if (!this.watchesPublish) publish.on("changed", this.onPublished);
@@ -1073,6 +1099,7 @@ export class Connection {
         : frame.type === "publish.canvas" ? await publish.publishCanvas(pickOf(frame), frame.scope, frame.expiry, frame.newLink === true, frame.token)
         : frame.type === "publish.plan" ? await publish.publishPlan(frame.sessionId, frame.expiry, frame.newLink === true)
         : frame.type === "publish.model" ? await publish.publishModel(frame.cwd, frame.group, frame.model, frame.expiry, frame.newLink === true)
+        : frame.type === "publish.table" ? await publish.publishTable(frame.cwd, frame.group, frame.table, { columns: frame.columns, allColumns: frame.allColumns }, frame.expiry, frame.newLink === true)
         : await publish.remove(frame.token);
       this.send({ type: "published", id: frame.id, links });
     } catch (e) {

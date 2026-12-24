@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { basename, dirname, join } from "node:path";
-import { PUBLISHED_LINKS_MAX, SHARE_MODEL_FILE, SHARE_MODEL_NAMES_FILE, SHARE_PLAN_FILE, type CanvasBoard, type PublishedLink, type PublishExpiry, type PublishScope, type ShareManifest } from "@grenade/protocol";
+import { PUBLISHED_LINKS_MAX, SHARE_MODEL_FILE, SHARE_MODEL_NAMES_FILE, SHARE_PLAN_FILE, SHARE_TABLE_FILE, SHARE_TABLE_MAX_BYTES, type CanvasBoard, type PublishedLink, type PublishExpiry, type PublishScope, type ShareManifest } from "@grenade/protocol";
 import type { CanvasListing } from "../canvas/canvasFolder.js";
 import type { CanvasPick } from "../canvas/canvasService.js";
 import type { Logger } from "../log.js";
@@ -15,6 +15,8 @@ import { boardsInScope, isExpired, linksOf, newSecrets, planTitleOf, referencedA
 import type { AssetFile } from "./publishFolder.js";
 import { MODEL_GLB_MAX_BYTES, MODEL_NAMES_MAX_BYTES, type ModelFile } from "./publishModel.js";
 import { loadPublished, savePublished } from "./publishStore.js";
+import { columnsAfter, publishedTableBytes, TABLE_PUBLISH_READ_MAX_BYTES, tableTitleOf, tableTooLarge } from "./publishTable.js";
+import type { TableFile } from "../table/tableFile.js";
 import type { ShareClient } from "./shareClient.js";
 
 /** Why a link could not be made, changed or taken down; `message` is a sentence for the user. */
@@ -52,6 +54,14 @@ export interface PublisherDeps {
   readModelFile?(folder: string, name: string, max: number): Promise<Buffer | null>;
   /** Tells `onChange` whenever a model folder's files change. Returns how to stop. */
   watchModel?(folder: string, onChange: () => void): () => void;
+  /** A group's table folder (PROTOCOL.md "Publishing", Tables); throws (a `CanvasError`) for one that is not served. */
+  tableFolderOf?(cwd: string, group: string, table: number): { cwd: string; folder: string };
+  /** The file a table folder shows (its own, or the one `.source` names), or null with none. */
+  tableFile?(folder: string): Promise<TableFile | null>;
+  /** That file's bytes, at most `max`, or null when it is larger or not a regular file. */
+  readTable?(path: string, max: number): Promise<Buffer | null>;
+  /** Tells `onChange` whenever a table folder's table changes. Returns how to stop. */
+  watchTable?(folder: string, onChange: () => void): () => void;
   /** The owner's name ("" for none), put in every manifest as who shared it (PROTOCOL.md "Comments"). */
   ownerName?: () => string;
   /** A link's comments, open and unread, for `PublishedLink.comments`. */
@@ -271,6 +281,56 @@ export class Publisher extends EventEmitter {
     return this.list();
   }
 
+  /**
+   * Publishes a group's table, always as it is saved (PROTOCOL.md "Publishing", Tables), or changes its link's columns
+   * or expiry: `columns` names the columns the link shows, `allColumns` shows every one again, neither keeps what the
+   * link has; `newLink` gives it a new address.
+   */
+  async publishTable(cwd: string, group: string, table: number, show: { columns?: string[] | undefined; allColumns?: boolean | undefined } = {}, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]> {
+    if (!this.d.tableFolderOf || !this.d.tableFile) throw new PublishError("This computer's Grenade does not publish tables.");
+    let place: { cwd: string; folder: string };
+    try {
+      place = this.d.tableFolderOf(cwd, group, table);
+    } catch (e) {
+      throw new PublishError(e instanceof Error ? e.message : String(e));
+    }
+    const file = await this.d.tableFile(place.folder);
+    if (!file) throw new PublishError("That table has no .csv or .tsv file to publish yet.");
+    const now = this.now();
+    const existing = this.records.find((r) => r.kind === "table" && r.folder === place.folder);
+    const columns = columnsAfter(existing?.columns, show.columns, show.allColumns === true);
+    if (!columns && file.bytes > SHARE_TABLE_MAX_BYTES) throw new PublishError(tableTooLarge(file.bytes));
+    if (existing && !newLink) {
+      const { columns: _had, ...rest } = existing;
+      let next: PublishRecord = { ...rest, ...(columns ? { columns } : {}) };
+      if (expiry !== undefined && (expiry !== existing.expiry || isExpired(existing, now))) next = withExpiry(next, expiry, now);
+      if (next.state === "expired" && !isExpired(next, now)) next = { ...next, state: "uploading" };
+      this.replace(next);
+      this.save();
+      await this.follow(next.token);
+      this.schedule(next.token, 0);
+      this.changed();
+      return this.list();
+    }
+    if (!existing && this.records.length >= PUBLISHED_LINKS_MAX) throw new PublishError(`A computer keeps at most ${PUBLISHED_LINKS_MAX} links. Unpublish one first.`);
+    if (existing) await this.takeDown(existing);
+    const { token, key } = newSecrets(this.random);
+    const at = now.toISOString();
+    const record = withExpiry(
+      { token, key, kind: "table", cwd: place.cwd, folder: place.folder, group, table, ...(columns ? { columns } : {}), title: tableTitleOf(file.name),
+        scope: "newest", expiry: "never", created: at, updated: at, boards: 0, state: "uploading" },
+      expiry ?? existing?.expiry ?? "never",
+      now,
+    );
+    this.records.push(record);
+    this.save();
+    this.d.log.info("Published a table", { folder: place.folder, link: tokenForLog(token) });
+    await this.follow(token);
+    this.schedule(token, 0);
+    this.changed();
+    return this.list();
+  }
+
   /** Points the link `token` at another canvas (one that moved), keeping its address; uploads from there at once. */
   private async repoint(
     token: string,
@@ -357,6 +417,12 @@ export class Publisher extends EventEmitter {
     }
     if (record.kind === "model") {
       const stop = this.d.watchModel?.(record.folder, () => this.schedule(token, PUBLISH_SETTLE_MS));
+      if (stop) live.stopWatch = stop;
+      this.schedule(token, 0);
+      return;
+    }
+    if (record.kind === "table") {
+      const stop = this.d.watchTable?.(record.folder, () => this.schedule(token, PUBLISH_SETTLE_MS));
       if (stop) live.stopWatch = stop;
       this.schedule(token, 0);
       return;
@@ -530,10 +596,42 @@ export class Publisher extends EventEmitter {
     };
   }
 
+  /** What a table's page shows now: its file as `table.csv`, with only the columns the link shows, under the file's name. */
+  private async tableManifestOf(record: PublishRecord, live: Live): Promise<ShareManifest> {
+    const file = await this.d.tableFile?.(record.folder);
+    if (!file) throw new PublishError("The table's file is not there any more.");
+    const max = record.columns ? TABLE_PUBLISH_READ_MAX_BYTES : SHARE_TABLE_MAX_BYTES;
+    if (file.bytes > max) throw new PublishError(tableTooLarge(file.bytes));
+    const key = `${file.path}\n${file.mtimeMs}\n${file.bytes}\n${record.columns ? JSON.stringify(record.columns) : "all"}`;
+    let entry = live.cache.get(key);
+    if (!entry) {
+      const read = await this.d.readTable?.(file.path, max);
+      if (!read) throw new PublishError("The table's file could not be read.");
+      const bytes = publishedTableBytes(read, record.columns);
+      entry = { bytes, sha256: sha256(bytes) };
+    }
+    if (entry.bytes.length > SHARE_TABLE_MAX_BYTES) throw new PublishError(tableTooLarge(entry.bytes.length));
+    live.cache = new Map([[key, entry]]);
+    live.files = new Map([[SHARE_TABLE_FILE, entry.bytes]]);
+    const title = tableTitleOf(file.name);
+    if (title !== record.title) this.update(record.token, { title });
+    const owner = this.d.ownerName?.() ?? "";
+    return {
+      kind: "table",
+      title,
+      ...(owner ? { owner } : {}),
+      scope: "newest",
+      ...(record.expires ? { expires: record.expires } : {}),
+      boards: [],
+      assets: [{ file: SHARE_TABLE_FILE, bytes: entry.bytes.length, sha256: entry.sha256 }],
+    };
+  }
+
   /** What the page should show now: the boards of the scope, read, and the files they name. */
   private async manifestOf(record: PublishRecord, live: Live): Promise<ShareManifest> {
     if (record.kind === "plan") return this.planManifestOf(record, live);
     if (record.kind === "model") return this.modelManifestOf(record, live);
+    if (record.kind === "table") return this.tableManifestOf(record, live);
     const cache = new Map<string, { bytes: Buffer; sha256: string }>();
     const files = new Map<string, Buffer>();
     const readOnce = async (key: string, read: () => Promise<Buffer | null>) => {

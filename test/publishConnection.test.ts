@@ -1,5 +1,7 @@
 /** A Connection with a publish port: what a client asks for and what it is told (PROTOCOL.md "Publishing"). */
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DaemonFrame, type PublishedLink } from "@grenade/protocol";
 import { Connection, type PublishPort } from "../src/daemon/wsHandler.js";
@@ -16,6 +18,12 @@ class FakePublisher extends EventEmitter implements PublishPort {
     if (cwd !== "/p") throw new PublishError(`No session works in ${cwd}.`);
     this.links = [link];
     this.emit("changed", this.links);
+    return this.links;
+  }
+  shown: unknown[] = [];
+  async publishTable(cwd: string, group: string, table: number, show: { columns?: string[] | undefined; allColumns?: boolean | undefined }, expiry?: string, newLink?: boolean) {
+    if (table !== 1) throw new PublishError("That table has no .csv or .tsv file to publish yet.");
+    this.shown.push({ cwd, group, table, show, expiry, newLink });
     return this.links;
   }
   async remove() {
@@ -82,6 +90,18 @@ describe("publishing on a connection", () => {
     bare.out.length = 0;
     await bare.send({ type: "publish.list", id: "p_4" });
     expect(bare.out[0]).toMatchObject({ type: "error", code: "bad_frame", id: "p_4" });
+  });
+
+  it("publishes a table with the columns the frame names, as the protocol's fixture asks", async () => {
+    const publisher = new FakePublisher();
+    const { out, send, conn } = connect(publisher);
+    await send(hello);
+    out.length = 0;
+    await conn.handleMessage(readFileSync(join(import.meta.dirname, "../../grenade-protocol/fixtures/client.publish.table.json"), "utf8"));
+    expect(out).toEqual([{ type: "published", id: "pub_12", links: [] }]);
+    expect(publisher.shown).toEqual([{ cwd: "/Users/adam/workspace/croissant-api", group: "g-cb1048", table: 1, show: { columns: ["room", "floor", "kind", "seats", "price_hr"], allColumns: undefined }, expiry: "30d", newLink: false }]);
+    await send({ type: "publish.table", id: "p_9", cwd: "/p", group: "g-1", table: 2, allColumns: true });
+    expect(out[1]).toEqual({ type: "error", code: "bad_frame", message: "That table has no .csv or .tsv file to publish yet.", ref: "publish.table", id: "p_9" });
   });
 
   it("stops telling a client that left", async () => {

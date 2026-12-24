@@ -4,11 +4,13 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CanvasBoard, ShareManifest } from "@grenade/protocol";
+import { DaemonFrame, type CanvasBoard, type ShareManifest } from "@grenade/protocol";
 import { listCanvas, readBoard } from "../src/canvas/canvasFolder.js";
 import { boardsInScope, isAssetName, linkOf, newSecrets, referencedAssets, titleOf, tokenForLog, withExpiry, type PublishRecord } from "../src/publish/publishPlan.js";
 import { assetFiles, readAsset } from "../src/publish/publishFolder.js";
 import { modelFilesOf, readModelFile } from "../src/publish/publishModel.js";
+import { columnsAfter, publishedTableBytes, tableTitleOf } from "../src/publish/publishTable.js";
+import { readFilePart, tableFileOf } from "../src/table/tableFile.js";
 import { PublishError, Publisher, PUBLISH_RETRY_MS, PUBLISH_SETTLE_MS } from "../src/publish/publisher.js";
 import { ShareClient, ShareHostError, type Fetch } from "../src/publish/shareClient.js";
 import { loadPublished } from "../src/publish/publishStore.js";
@@ -66,6 +68,8 @@ describe("grenade publish", () => {
   it("lists links, and finds a token in an address", () => {
     expect(tokenOf("https://share.holdgrenade.com/c/k7Fq2xN9pWm4Lq0Z/R8A")).toBe("k7Fq2xN9pWm4Lq0Z");
     expect(tokenOf("k7Fq2xN9pWm4Lq0Z")).toBe("k7Fq2xN9pWm4Lq0Z");
+    expect(tokenOf("https://share.holdgrenade.com/t/Tb4xK2pQ9vLs4BnE")).toBe("Tb4xK2pQ9vLs4BnE");
+    expect(tokenOf("https://share.holdgrenade.com/m/Tb4xK2pQ9vLs4BnE")).toBe("Tb4xK2pQ9vLs4BnE");
     expect(publishedLines([], new Date())[0]).toMatch(/Nothing is published/);
     const lines = publishedLines([{ token: "k7Fq2xN9pWm4Lq0Z", kind: "canvas", cwd: "/a", folder: "/a/.grenade/canvas", title: "a", url: "https://s/c/k7Fq2xN9pWm4Lq0Z", scope: "all", expiry: "7d", expires: "2026-10-12T00:00:00.000Z", boards: 3, created: "2026-10-05T00:00:00.000Z", updated: "2026-10-05T00:00:00.000Z", state: "live" }], new Date("2026-10-05T00:00:00.000Z"));
     expect(lines[1]).toBe("  live · 3 boards · all revisions, expires in 7 days");
@@ -504,6 +508,116 @@ describe("publishing a 3D model", () => {
     expect(loadPublished(join(dir, "published.json"))[0]).toMatchObject({ kind: "model", group: "g-1", model: 1 });
     // The .glb saved last is the model.
     expect((await modelFilesOf(folder))!.glb.name).toBe("building.glb");
+    await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe("publishing a table", () => {
+  it("leaves out the columns not named, and with every column is the file as it is", () => {
+    const file = Buffer.from("room;price;note\nA;1;\"x;y\"\nB;2\n");
+    expect(publishedTableBytes(file, undefined)).toBe(file);
+    expect(publishedTableBytes(file, ["note", "room", "gone"]).toString("utf8")).toBe("room,note\nA,x;y\nB,\n");
+    expect(publishedTableBytes(file, []).toString("utf8")).toBe("\n\n\n");
+    expect(columnsAfter(["a"], undefined, false)).toEqual(["a"]);
+    expect(columnsAfter(["a"], ["b"], false)).toEqual(["b"]);
+    expect(columnsAfter(["a"], ["b"], true)).toBeUndefined();
+    expect(columnsAfter(undefined, undefined, false)).toBeUndefined();
+    expect(tableTitleOf("rooms.CSV")).toBe("rooms");
+  });
+
+  it("goes up as table.csv alone at /t/, with only the columns the link shows, follows a save, and keeps its columns", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "grenade-publish-table-"));
+    const folder = join(dir, ".grenade", "table", "g-1", "table-1");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "rooms.csv"), "room,price,secret\nA,1,x\n");
+    await writeFile(join(folder, "notes.txt"), "not published");
+    const host = new FakeHost();
+    let timers: { fn: () => void; ms: number }[] = [];
+    let saved: (() => void) | undefined;
+    const p = new Publisher({
+      path: join(dir, "published.json"),
+      client: new ShareClient("https://share.test", host.fetch),
+      folderOf: () => { throw new Error("no canvas"); },
+      nameOf: async () => "",
+      listCanvas: (f) => listCanvas(f),
+      watchCanvas: () => () => {},
+      readBoard: (f, file) => readBoard(f, file),
+      assetFiles,
+      readAsset,
+      tableFolderOf: (cwd, group, table) => {
+        if (group !== "g-1") throw new Error("No session is in that group.");
+        return { cwd, folder: join(cwd, ".grenade", "table", group, `table-${table}`) };
+      },
+      tableFile: tableFileOf,
+      readTable: async (path, max) => (await readFilePart(path, 0, max))?.data ?? null,
+      watchTable: (_folder, onChange) => {
+        saved = onChange;
+        return () => {};
+      },
+      log: createLogger({ level: "error" }),
+      now: () => new Date("2026-12-24T12:00:00.000Z"),
+      setTimer: (fn, ms) => {
+        const t = { fn, ms };
+        timers.push(t);
+        return t;
+      },
+      clearTimer: (t) => {
+        timers = timers.filter((x) => x !== t);
+      },
+    });
+    const settle = async () => {
+      for (let round = 0; round < 10; round++) {
+        const due = timers.filter((t) => t.ms <= PUBLISH_SETTLE_MS);
+        if (due.length === 0) return;
+        timers = timers.filter((t) => !due.includes(t));
+        for (const t of due) t.fn();
+        await p.idle();
+      }
+    };
+    await expect(p.publishTable(dir, "g-2", 1)).rejects.toThrow("No session is in that group.");
+    await expect(p.publishTable(dir, "g-1", 2)).rejects.toThrow("no .csv or .tsv file");
+    await p.publishTable(dir, "g-1", 1, { columns: ["room", "price"] }, "30d");
+    await settle();
+    const link = p.list()[0]!;
+    expect(link).toMatchObject({ kind: "table", group: "g-1", table: 1, columns: ["room", "price"], title: "rooms", state: "live", boards: 0, scope: "newest", expiry: "30d", folder });
+    expect(link.url).toBe(`https://share.test/t/${link.token}`);
+    expect(DaemonFrame.safeParse({ type: "published", links: p.list() }).success).toBe(true);
+    const hosted = () => host.links.get(link.token)!;
+    expect(hosted().manifest).toMatchObject({ kind: "table", boards: [], assets: [{ file: "table.csv", bytes: 15 }] });
+    expect([...hosted().files.keys()]).toEqual(["table.csv"]);
+    expect(hosted().files.get("table.csv")).toBe("room,price\nA,1\n");
+    // A save goes up; a column added since stays out until it is named.
+    await writeFile(join(folder, "rooms.csv"), "room,price,secret,phone\nA,2,x,555\n");
+    saved!();
+    await settle();
+    expect(hosted().files.get("table.csv")).toBe("room,price\nA,2\n");
+    // Published again with nothing said, it keeps its link, its columns and its expiry; all columns sends the file as it is.
+    await p.publishTable(dir, "g-1", 1);
+    await settle();
+    expect(p.list()).toHaveLength(1);
+    expect(p.list()[0]).toMatchObject({ token: link.token, columns: ["room", "price"], expiry: "30d" });
+    await p.publishTable(dir, "g-1", 1, { allColumns: true });
+    await settle();
+    expect(p.list()[0]).not.toHaveProperty("columns");
+    expect(hosted().files.get("table.csv")).toBe("room,price,secret,phone\nA,2,x,555\n");
+    await p.publishTable(dir, "g-1", 1, { columns: ["room"] });
+    await settle();
+    expect(hosted().files.get("table.csv")).toBe("room\nA\n");
+    // It is kept across a restart, and a new address keeps the columns.
+    expect(loadPublished(join(dir, "published.json"))[0]).toMatchObject({ kind: "table", group: "g-1", table: 1, columns: ["room"] });
+    await p.publishTable(dir, "g-1", 1, {}, undefined, true);
+    await settle();
+    expect(p.list()).toHaveLength(1);
+    expect(p.list()[0]!.token).not.toBe(link.token);
+    expect(p.list()[0]).toMatchObject({ columns: ["room"], state: "live" });
+    expect(host.links.has(link.token)).toBe(false);
+    // A file that is gone fails the link, saying so.
+    await rm(join(folder, "rooms.csv"));
+    saved!();
+    await settle();
+    expect(p.list()[0]).toMatchObject({ state: "failed" });
+    expect(p.list()[0]!.error).toContain("not there any more");
+    p.stop();
     await rm(dir, { recursive: true, force: true });
   });
 });

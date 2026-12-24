@@ -2,13 +2,14 @@ import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ACTIVITY_FRAME_MAX_BYTES, ACTIVITY_FULL_TEXT_MAX, ACTIVITY_TEXT_MAX, type ActivityEntry, type ActivityFrame, type DaemonFrame, type Session } from "@grenade/protocol";
+import { ACTIVITY_FRAME_MAX_BYTES, ACTIVITY_FULL_TEXT_MAX, ACTIVITY_TEXT_MAX, type ActivityEntry, type ActivityFrame, DaemonFrame, type Session } from "@grenade/protocol";
 import type { ScreenFrame } from "../src/frames.js";
 import { BrowserBridge } from "../src/browser/browserBridge.js";
 import { PromptHeldError } from "../src/sessions/endedSessions.js";
 import { type PlansPort, type TodosPort, type LibraryPort, type ChangesPort, Connection, type CanvasPort, type ConversationsPort, type ModelsPort, type PublishPort, type TalkPort, type TermHandle, type TermOpen, type VoicePort, type CommentsPort, type OwnerPort, type HighlightsPort, type ConnectionDeps } from "../src/daemon/wsHandler.js";
 import { VoiceError } from "../src/voice/voiceProvider.js";
 import { ModelSwitchError } from "../src/models/claudeModelSwitch.js";
+import { TableError } from "../src/table/tableService.js";
 import { silentLogger } from "../src/log.js";
 import { UnknownGroupError, UnknownSessionError } from "../src/sessions/registry.js";
 import type { ForwardConnect } from "../src/forward/portForward.js";
@@ -181,7 +182,7 @@ class FakeGroups extends EventEmitter {
   }
 }
 
-function connect(opts: { token?: string; sealed?: boolean; acceptsPlain?: (token: string) => boolean; conversations?: ConversationsPort; models?: ModelsPort; models3d?: ConnectionDeps["models3d"]; voice?: VoicePort; canvas?: CanvasPort; highlights?: HighlightsPort; publish?: PublishPort; comments?: CommentsPort; owner?: OwnerPort; plans?: PlansPort; todos?: TodosPort; library?: LibraryPort; changes?: ChangesPort; talk?: TalkPort; connectors?: ConnectionDeps["connectors"]; browser?: BrowserBridge; local?: boolean; openTerm?: (open: TermOpen) => TermHandle; forwardConnect?: ForwardConnect; ended?: ConnectionDeps["ended"] } = {}) {
+function connect(opts: { token?: string; sealed?: boolean; acceptsPlain?: (token: string) => boolean; conversations?: ConversationsPort; models?: ModelsPort; models3d?: ConnectionDeps["models3d"]; tables?: ConnectionDeps["tables"]; voice?: VoicePort; canvas?: CanvasPort; highlights?: HighlightsPort; publish?: PublishPort; comments?: CommentsPort; owner?: OwnerPort; plans?: PlansPort; todos?: TodosPort; library?: LibraryPort; changes?: ChangesPort; talk?: TalkPort; connectors?: ConnectionDeps["connectors"]; browser?: BrowserBridge; local?: boolean; openTerm?: (open: TermOpen) => TermHandle; forwardConnect?: ForwardConnect; ended?: ConnectionDeps["ended"] } = {}) {
   const registry = new FakeRegistry();
   const activity = new FakeActivity();
   const groups = new FakeGroups();
@@ -211,6 +212,7 @@ function connect(opts: { token?: string; sealed?: boolean; acceptsPlain?: (token
     ...(opts.talk ? { talk: opts.talk } : {}),
     ...(opts.highlights ? { highlights: opts.highlights } : {}),
     ...(opts.models3d ? { models3d: opts.models3d } : {}),
+    ...(opts.tables ? { tables: opts.tables } : {}),
     ...(opts.browser ? { browser: opts.browser, local: opts.local === true } : {}),
     ...(opts.publish ? { publish: opts.publish } : {}),
     ...(opts.comments ? { comments: opts.comments } : {}),
@@ -435,7 +437,7 @@ describe("Connection", () => {
       async watch() { return { reply: listing, stop() {} }; },
     };
     const commented = { token: "k7Fq2xN9pWm4Lq0Z", kind: "canvas", cwd: "/p", folder: "/p/.grenade/canvas", title: "p", url: "https://share.test/c/k7Fq2xN9pWm4Lq0Z", scope: "newest", expiry: "never", boards: 0, created: "2026-10-05T00:00:00.000Z", updated: "2026-10-05T00:00:00.000Z", state: "live" } as const;
-    const publish: PublishPort = Object.assign(new EventEmitter(), { list: () => [commented], async publishCanvas() { return []; }, async remove() { return []; } });
+    const publish: PublishPort = Object.assign(new EventEmitter(), { list: () => [commented], async publishCanvas() { return []; }, async publishPlan() { return []; }, async publishModel() { return []; }, async publishTable() { return []; }, async remove() { return []; } });
     const commentsFrame = (token: string) => ({ type: "comments" as const, token, threads: [] });
     const comments: CommentsPort = Object.assign(new EventEmitter(), { frame: commentsFrame, watch: () => () => {}, async reply(t: string) { return commentsFrame(t); }, async resolve(t: string) { return commentsFrame(t); }, seen() {} });
     const owner: OwnerPort = Object.assign(new EventEmitter(), { name: "Mike", set: (n: string) => n });
@@ -449,7 +451,7 @@ describe("Connection", () => {
       async plan(plan, id) { return { type: "library.plan", plan, folder: "/Users/ada/.claude/plans", text: "# Plan", modified: new Date(0).toISOString(), ...(id ? { id } : {}) }; },
       watch: () => () => {},
     };
-    const { conn, out, groups } = connect({ conversations: everything, models: { async switch(s) { return s; } }, voice, canvas, publish, comments, owner, plans, todos, library, changes, talk: new FakeTalk(), highlights: fakeHighlights, models3d: Object.assign(new EventEmitter(), { async put() {}, async picture(a: { cwd: string; group: string; model: number }) { return { ...a, saved: new Date(0).toISOString(), mime: "image/jpeg", width: 1, height: 1, data: Buffer.from([0xff, 0xd8, 0xff]) }; } }), connectors: { async read() { return { type: "connectors", connectors: [], at: new Date(0).toISOString() }; } }, browser: new BrowserBridge(), local: true, openTerm: () => term, forwardConnect: () => Object.assign(new EventEmitter(), { write() {}, end() {}, destroy() {} }), ended: { async resume() { return session; }, async whenReady() {} } });
+    const { conn, out, groups } = connect({ conversations: everything, models: { async switch(s) { return s; } }, voice, canvas, publish, comments, owner, plans, todos, library, changes, talk: new FakeTalk(), highlights: fakeHighlights, models3d: Object.assign(new EventEmitter(), { async put() {}, async picture(a: { cwd: string; group: string; model: number }) { return { ...a, saved: new Date(0).toISOString(), mime: "image/jpeg", width: 1, height: 1, data: Buffer.from([0xff, 0xd8, 0xff]) }; } }), tables: { async part(a: { cwd: string; group: string; table: number }, part = 0) { return { ...a, file: "rooms.csv", saved: new Date(0).toISOString(), bytes: 2, part, parts: 1, data: Buffer.from("a\n") }; } }, connectors: { async read() { return { type: "connectors", connectors: [], at: new Date(0).toISOString() }; } }, browser: new BrowserBridge(), local: true, openTerm: () => term, forwardConnect: () => Object.assign(new EventEmitter(), { write() {}, end() {}, destroy() {} }), ended: { async resume() { return session; }, async whenReady() {} } });
     // `group.close` names a group kept with no session.
     groups.kept.set("g-5b8e20", { group: "g-5b8e20", cwd: "/Users/ada/code/web" });
     // `hello`, then `term.open` before the other term frames and `term.close` after them; `unpair` ends the connection, so it goes last.
@@ -463,6 +465,28 @@ describe("Connection", () => {
       const errors = out.slice(before).filter((f) => f.type === "error" && f.code === "bad_frame");
       expect(errors, name).toEqual([]);
     }
+  });
+
+  it("answers table.read with a part of the file, and a refusal or a daemon that reads none with bad_frame and the id", async () => {
+    const tables: ConnectionDeps["tables"] = {
+      async part(a, part = 0) {
+        if (a.table !== 1) throw new TableError("That folder holds no table.");
+        return { ...a, file: "rooms.csv", saved: "2026-12-24T10:02:11.000Z", bytes: 4, part, parts: 1, data: Buffer.from("a\n1\n") };
+      },
+    };
+    const { conn, out } = connect({ tables });
+    await conn.handleMessage(fixture("client.hello.json"));
+    out.length = 0;
+    await conn.handleMessage(fixture("client.table.read.json"));
+    expect(out[0]).toEqual({ type: "table.part", id: "tb_1", cwd: "/Users/adam/workspace/croissant-api", group: "g-cb1048", table: 1, file: "rooms.csv", saved: "2026-12-24T10:02:11.000Z", bytes: 4, part: 0, parts: 1, data: "YQoxCg==" });
+    expect(DaemonFrame.safeParse(out[0]).success).toBe(true);
+    await conn.handleMessage(JSON.stringify({ type: "table.read", id: "tb_2", cwd: "/p", group: "g-1", table: 2 }));
+    expect(out[1]).toEqual({ type: "error", code: "bad_frame", message: "That folder holds no table.", ref: "table.read", id: "tb_2" });
+    const bare = connect();
+    await bare.conn.handleMessage(fixture("client.hello.json"));
+    bare.out.length = 0;
+    await bare.conn.handleMessage(fixture("client.table.read.json"));
+    expect(bare.out[0]).toMatchObject({ type: "error", code: "bad_frame", ref: "table.read", id: "tb_1" });
   });
 
   it("answers connectors from the reader, refreshing when asked, and refuses them without one", async () => {

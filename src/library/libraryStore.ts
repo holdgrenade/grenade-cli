@@ -20,6 +20,7 @@ import {
   PLAN_TEXT_MAX,
   planPreviewOf,
   planTitleOf,
+  TABLE_FOLDER,
   type KeptGroup,
   type LibraryFrame,
   type LibraryItem,
@@ -34,7 +35,9 @@ import type { Logger } from "../log.js";
 import { readModel } from "../model/glbFacts.js";
 import { MODEL_FOLDER, modelNumberOf } from "../model/modelFolder.js";
 import { modelFilesOf } from "../publish/publishModel.js";
-import { canvasItem, cwdIn, libraryList, modelItem, planFilesIn, planItem, type FoundCanvas, type FoundModel, type FoundPlan, type GroupRecord, type GroupsNow, type PlanRecord } from "./libraryItems.js";
+import { TableReader } from "../table/tableFacts.js";
+import { tableNumberOf } from "../table/tableFolder.js";
+import { canvasItem, cwdIn, libraryList, modelItem, planFilesIn, planItem, tableItem, type FoundCanvas, type FoundModel, type FoundPlan, type FoundTable, type GroupRecord, type GroupsNow, type PlanRecord } from "./libraryItems.js";
 
 /** How often the store looks again while a client follows the list: boards saved and plans written fire no event. */
 export const LIBRARY_POLL_MS = 5000;
@@ -112,6 +115,8 @@ export class LibraryStore {
   private readonly firstHeads = new Map<string, string>();
   /** Each model folder's facts, by the files they were read from. */
   private readonly models = new Map<string, { key: string; facts: Model3DFacts }>();
+  /** Reads each table folder's facts, again only when its file changed. */
+  private readonly tableReader = new TableReader();
   private readonly planTexts = new Map<string, { key: string; title: string; preview: string }>();
   private conversationProjects: { at: number; folders: string[] } | undefined;
   private saveTimer: unknown;
@@ -319,9 +324,11 @@ export class LibraryStore {
     const now: GroupsNow = { sessions, kept: this.d.kept(), remembered: this.groups };
     const found: FoundCanvas[] = [];
     const models: FoundModel[] = [];
+    const tables: FoundTable[] = [];
     for (const cwd of await this.projectFolders(sessions, now.kept)) {
       found.push(...(await this.canvasesIn(cwd)));
       models.push(...(await this.modelsIn(cwd)));
+      tables.push(...(await this.tablesIn(cwd)));
     }
     this.found = found;
     const planning = new Set(sessions.flatMap((s) => (s.status !== "gone" && s.plan?.planning && s.plan.file ? [s.plan.file] : [])));
@@ -330,7 +337,7 @@ export class LibraryStore {
       const plan = await this.readPlan(record);
       if (plan) plans.push(plan);
     }
-    const list = libraryList([...found.map((c) => canvasItem(c, now)), ...models.map((m) => modelItem(m, now)), ...plans.map((p) => planItem(p, now, planning))]);
+    const list = libraryList([...found.map((c) => canvasItem(c, now)), ...models.map((m) => modelItem(m, now)), ...tables.map((t) => tableItem(t, now)), ...plans.map((p) => planItem(p, now, planning))]);
     this.items = list.items;
     this.truncated = list.truncated === true;
     return this.items;
@@ -412,6 +419,25 @@ export class LibraryStore {
           this.models.set(folder, read);
         }
         out.push({ folder, cwd, group: g.name, model, facts: read.facts });
+      }
+    }
+    return out;
+  }
+
+  /** The tables under one project folder (PROTOCOL.md "Tables"): each group folder's `table-<n>` that holds a table or names one. */
+  private async tablesIn(cwd: string): Promise<FoundTable[]> {
+    const root = join(cwd, TABLE_FOLDER);
+    const rootInfo = await lstat(root).catch(() => null);
+    if (!rootInfo?.isDirectory()) return [];
+    const out: FoundTable[] = [];
+    for (const g of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (!g.isDirectory() || g.name.startsWith(".")) continue;
+      for (const t of await readdir(join(root, g.name), { withFileTypes: true }).catch(() => [])) {
+        const table = t.isDirectory() ? tableNumberOf(t.name) : null;
+        if (table === null) continue;
+        const folder = join(root, g.name, t.name);
+        const read = await this.tableReader.read(folder);
+        if (read) out.push({ folder, cwd, group: g.name, table, facts: read.facts });
       }
     }
     return out;

@@ -10,7 +10,7 @@ import { expiresAt, isShareAssetPath, shareUrlFor, type CanvasBoard, type Publis
 export interface PublishRecord {
   token: string;
   key: string;
-  kind: "canvas" | "plan" | "model";
+  kind: "canvas" | "plan" | "model" | "table";
   cwd: string;
   /** The canvas folder; for a plan, the plan file's folder. */
   folder: string;
@@ -22,6 +22,10 @@ export interface PublishRecord {
   canvas?: string;
   /** Which of the group's models (`model-2` is 2), with `group`, for a model (PROTOCOL.md "Publishing", Models). */
   model?: number;
+  /** Which of the group's tables (`table-2` is 2), with `group`, for a table (PROTOCOL.md "Publishing", Tables). */
+  table?: number;
+  /** A table's link: the names of the columns it shows; absent, every column. */
+  columns?: string[];
   title: string;
   scope: PublishScope;
   expiry: PublishExpiry;
@@ -100,6 +104,7 @@ export function linkOf(record: PublishRecord, host: string): PublishedLink {
     folder: record.folder,
     ...(record.group !== undefined && record.canvas !== undefined ? { group: record.group, canvas: record.canvas } : {}),
     ...(record.kind === "model" && record.group !== undefined && record.model !== undefined ? { group: record.group, model: record.model } : {}),
+    ...(record.kind === "table" && record.group !== undefined && record.table !== undefined ? { group: record.group, table: record.table, ...(record.columns ? { columns: record.columns } : {}) } : {}),
     ...(record.sessionId !== undefined && record.file !== undefined ? { sessionId: record.sessionId, file: record.file } : {}),
     title: record.title,
     url: shareUrlFor(host, record.token, record.kind),

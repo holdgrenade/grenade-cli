@@ -1,7 +1,7 @@
 /** published.json: the links this daemon published, each with its key, readable by this user only (PROTOCOL.md "Publishing"). */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { CanvasGroup, CanvasId, PublishExpiry, PublishScope, ShareKey, ShareToken } from "@grenade/protocol";
+import { CanvasGroup, CanvasId, PublishExpiry, PublishScope, ShareKey, ShareToken, TableNumber } from "@grenade/protocol";
 import type { PublishRecord } from "./publishPlan.js";
 
 function isRecord(r: unknown): r is PublishRecord {
@@ -12,7 +12,9 @@ function isRecord(r: unknown): r is PublishRecord {
     ShareKey.safeParse(o.key).success &&
     (o.kind === "canvas" ||
       (o.kind === "plan" && typeof o.sessionId === "string" && typeof o.file === "string") ||
-      (o.kind === "model" && typeof o.group === "string" && typeof o.model === "number")) &&
+      (o.kind === "model" && typeof o.group === "string" && typeof o.model === "number") ||
+      (o.kind === "table" && typeof o.group === "string" && TableNumber.safeParse(o.table).success)) &&
+    (o.columns === undefined || (Array.isArray(o.columns) && o.columns.every((c) => typeof c === "string"))) &&
     typeof o.cwd === "string" &&
     typeof o.folder === "string" &&
     (o.group === undefined || CanvasGroup.safeParse(o.group).success) &&
