@@ -150,6 +150,7 @@ export function tableItem(found: FoundTable, now: GroupsNow): LibraryItem {
     columns: found.facts.columns,
     bytes: found.facts.bytes,
     ...(found.facts.peek ? { peek: found.facts.peek } : {}),
+    ...(found.facts.path ? { path: found.facts.path } : {}),
   };
 }
 

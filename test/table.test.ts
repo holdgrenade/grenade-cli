@@ -178,6 +178,8 @@ describe("TableWork", () => {
     writeFileSync(join(group, "table-2", ".source"), "data/prices.tsv\n");
     const found = await tablesOnDisk(group, new TableReader());
     expect(found.map((t) => [t.table, t.facts.file, t.facts.rows, t.path])).toEqual([[1, "rooms.csv", 2, join(group, "table-1", "rooms.csv")], [2, "prices.tsv", 1, join(cwd, "data", "prices.tsv")]]);
+    // Only the table kept elsewhere says where its file is.
+    expect(found.map((t) => t.facts.path)).toEqual([undefined, join(cwd, "data", "prices.tsv")]);
   });
 });
 

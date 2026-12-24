@@ -10,7 +10,7 @@ import { readFilePart, tableFileOf, type TableFile } from "./tableFile.js";
 export const TABLE_FACTS_MAX_BYTES = 64 * 1024 * 1024;
 
 /** The facts of a table's text (pure): `rows` and `columns` count what the text holds. */
-export function factsOfText(text: string, file: { name: string; bytes: number; mtimeMs: number }): TableFacts {
+export function factsOfText(text: string, file: { name: string; bytes: number; mtimeMs: number; path?: string; source?: string }): TableFacts {
   const table = parseTable(text);
   const peek = tablePeekOf(table);
   return {
@@ -20,6 +20,8 @@ export function factsOfText(text: string, file: { name: string; bytes: number; m
     bytes: file.bytes,
     saved: new Date(file.mtimeMs).toISOString(),
     ...(peek.head.length > 0 ? { peek } : {}),
+    // A table kept elsewhere says where: a client cannot work that out from the table's folder.
+    ...(file.source && file.path ? { path: file.path } : {}),
   };
 }
 
