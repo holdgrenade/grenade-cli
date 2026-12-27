@@ -21,7 +21,6 @@ import type { ConnectorsFrame, PlanLimit, VoiceFrame } from "@grenade/protocol";
 import { VoiceError, type MintedToken } from "../voice/voiceProvider.js";
 import { CANVAS_SUBSCRIPTIONS_MAX, type CanvasFrame, type CanvasInfo } from "@grenade/protocol";
 import { ModelError } from "../model/modelService.js";
-import { TableError } from "../table/tableService.js";
 import { CanvasError, type CanvasPick, type CanvasReply } from "../canvas/canvasService.js";
 import { boardTooLargeWhole, canvasFileTooLarge } from "../canvas/boardListing.js";
 import type { PublishedLink, PublishExpiry, PublishScope } from "@grenade/protocol";
@@ -35,8 +34,6 @@ import { PlanModeError } from "../plans/claudePlanMode.js";
 import type { ChangesDiffFrame, ChangesFrame } from "@grenade/protocol";
 import { ChangesError } from "../changes/changesTracker.js";
 import type { BrowserBridge } from "../browser/browserBridge.js";
-import type { NewTodo, TodosFrame } from "@grenade/protocol";
-import { TodoError } from "../todos/todoStore.js";
 import type { LibraryFrame, LibraryPlanFrame } from "@grenade/protocol";
 import { LibraryError } from "../library/libraryStore.js";
 
@@ -178,8 +175,6 @@ export interface PublishPort {
   publishPlan(sessionId: string, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]>;
   /** A group's 3D model (PROTOCOL.md "Publishing", Models). */
   publishModel(cwd: string, group: string, model: number, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]>;
-  /** A group's table (PROTOCOL.md "Publishing", Tables): `columns` names the columns the link shows, `allColumns` every one again. */
-  publishTable(cwd: string, group: string, table: number, show: { columns?: string[] | undefined; allColumns?: boolean | undefined }, expiry?: PublishExpiry, newLink?: boolean): Promise<PublishedLink[]>;
   remove(token: string): Promise<PublishedLink[]>;
   on(event: "changed", cb: (links: PublishedLink[]) => void): unknown;
   off(event: "changed", cb: (links: PublishedLink[]) => void): unknown;
@@ -222,11 +217,6 @@ export interface TalkPort {
 }
 
 /** Highlights (PROTOCOL.md "Highlights"); `HighlightsService` in the daemon. */
-/** A table's file in parts (PROTOCOL.md "Tables", "Reading one"): `TableService`. Rejects with `TableError`. */
-export interface TablesPort {
-  part(a: { cwd: string; group: string; table: number }, part?: number): Promise<{ cwd: string; group: string; table: number; file: string; saved: string; bytes: number; part: number; parts: number; data: Buffer }>;
-}
-
 /** 3D models' pictures (PROTOCOL.md "3D models", "Pictures"): `ModelService`. */
 export interface Models3DPort {
   put(a: { cwd: string; group: string; model: number }, bytes: number, width: number, height: number, data: Buffer): Promise<void>;
@@ -260,18 +250,6 @@ export interface ChangesPort {
   files(sessionId: string, commit: string | undefined): Promise<ChangesFrame>;
   diff(sessionId: string, path: string, commit: string | undefined): Promise<ChangesDiffFrame>;
   push(sessionId: string): Promise<void>;
-}
-
-/** Sessions' to-do lists (PROTOCOL.md "To-dos"); `TodoStore` in the daemon. Changes throw `TodoError`. */
-export interface TodosPort {
-  frame(sessionId: string, id?: string): TodosFrame;
-  add(sessionId: string, todos: NewTodo[], id?: string): TodosFrame;
-  update(sessionId: string, todo: string, change: { done?: boolean | undefined; title?: string | undefined; text?: string | undefined }, id?: string): TodosFrame;
-  remove(sessionId: string, todo: string, id?: string): TodosFrame;
-  /** A prompt was typed: its `<todo>` blocks are checked off when the turn it starts ends. */
-  prompted(sessionId: string, text: string): void;
-  on(event: "changed", cb: (f: TodosFrame) => void): unknown;
-  off(event: "changed", cb: (f: TodosFrame) => void): unknown;
 }
 
 /** The Library (PROTOCOL.md "Library"); `LibraryStore` in the daemon. `plan` rejects with `LibraryError`. */
@@ -345,8 +323,6 @@ export interface ConnectionDeps {
   owner?: OwnerPort;
   /** Sessions' plans. Absent means this daemon shows none (no `plans: 1`) and answers their frames with `bad_frame`. */
   plans?: PlansPort;
-  /** Sessions' to-do lists. Absent means this daemon keeps none (no `todos: 1`) and answers their frames with `bad_frame`. */
-  todos?: TodosPort;
   /** The Library. Absent means this daemon keeps none (no `library: 1`) and answers its frames with `bad_frame`. */
   library?: LibraryPort;
   /** Git changes and pushes. Absent means this daemon reads none (no `changes: 1`) and answers their frames with `bad_frame`. */
@@ -357,8 +333,6 @@ export interface ConnectionDeps {
   highlights?: HighlightsPort;
   /** 3D models' pictures. Absent means this daemon keeps none (no `modelCards: 1`) and answers their frames with `bad_frame`. */
   models3d?: Models3DPort;
-  /** Tables' files. Absent means this daemon reads none (no `tables: 1`) and answers `table.read` with `bad_frame`. */
-  tables?: TablesPort;
   /** An agent's browser commands (PROTOCOL.md "Agent browser"). Absent means this daemon passes none (no `browser: 1`). */
   browser?: BrowserBridge;
   /** The socket came from this computer (loopback): only such a connection may say `browser.host`. */
@@ -412,8 +386,6 @@ export class Connection {
     if (this.subscriptions.has(f.sessionId)) this.send(f);
   };
   private readonly onGroups = (f: GroupsFrame) => this.send(f);
-  /** Every client hears of every change to a to-do list (PROTOCOL.md "To-dos"). */
-  private readonly onTodos = (f: TodosFrame) => this.send(f);
   /** This client asked for `voice` once, so it hears of every change (PROTOCOL.md "Voice providers"). */
   private watchesVoice = false;
   private readonly onVoice = (f: VoiceFrame) => this.send(f);
@@ -525,7 +497,6 @@ export class Connection {
       this.d.prompts?.off("closed", this.onPrompt);
       this.d.activity?.off("activity", this.onActivity);
       this.d.groups?.off("changed", this.onGroups);
-      this.d.todos?.off("changed", this.onTodos);
       this.d.voice?.off("changed", this.onVoice);
       this.d.publish?.off("changed", this.onPublished);
       for (const stop of this.commentWatches.values()) stop();
@@ -590,7 +561,6 @@ export class Connection {
     this.d.prompts?.on("closed", this.onPrompt);
     for (const open of this.d.prompts?.list() ?? []) this.send(open);
     this.d.activity?.on("activity", this.onActivity);
-    this.d.todos?.on("changed", this.onTodos);
   }
 
   private async dispatch(frame: ClientFrame): Promise<void> {
@@ -631,12 +601,10 @@ export class Connection {
         return this.send({ type: "activity.text", id: frame.id, sessionId: frame.sessionId, cut: frame.cut, text: activityText(text, ACTIVITY_FULL_TEXT_MAX) });
       }
       case "input": {
-        // A prompt's `<todo>` blocks are checked off when the turn it starts ends (PROTOCOL.md "To-dos").
         const type = async () => {
           // Right after `session.resume` the agent is still starting: the prompt waits for its prompt box.
           await this.d.ended?.whenReady(frame.sessionId);
           await r.sendText(frame.sessionId, frame.text, frame.submit);
-          if (frame.submit) this.d.todos?.prompted(frame.sessionId, frame.text);
         };
         if (frame.id === undefined) return type();
         // With an id the phone may send it again after a dropped connection: type it once, answer every time.
@@ -760,7 +728,6 @@ export class Connection {
       case "publish.canvas":
       case "publish.plan":
       case "publish.model":
-      case "publish.table":
       case "publish.remove":
         return this.handlePublish(frame);
       case "comments.list":
@@ -781,8 +748,6 @@ export class Connection {
       case "model.picture":
       case "model.picture.put":
         return this.handleModel(frame);
-      case "table.read":
-        return this.handleTable(frame);
       case "plan.subscribe":
       case "plan.unsubscribe":
       case "plan.write":
@@ -791,11 +756,6 @@ export class Connection {
       case "changes.diff":
       case "git.push":
         return this.handleChanges(frame);
-      case "todos":
-      case "todo.add":
-      case "todo.update":
-      case "todo.remove":
-        return this.handleTodos(frame);
       case "library":
       case "library.plan":
       case "library.add":
@@ -984,31 +944,6 @@ export class Connection {
     }
   }
 
-  /** The to-do frames (PROTOCOL.md "To-dos"). A change reaches every client, this one too, through `changed`. */
-  private handleTodos(frame: Extract<ClientFrame, { type: "todos" | "todo.add" | "todo.update" | "todo.remove" }>): void {
-    const todos = this.d.todos;
-    if (!todos) return this.fail("bad_frame", "this daemon keeps no to-dos", frame.type, false, frame.id);
-    if (!this.d.registry.get(frame.sessionId)) return this.fail("unknown_session", `no session ${frame.sessionId}`, frame.type, false, frame.id);
-    try {
-      switch (frame.type) {
-        case "todos":
-          return this.send(todos.frame(frame.sessionId, frame.id));
-        case "todo.add":
-          todos.add(frame.sessionId, frame.todos, frame.id);
-          return;
-        case "todo.update":
-          todos.update(frame.sessionId, frame.todo, { done: frame.done, title: frame.title, text: frame.text }, frame.id);
-          return;
-        case "todo.remove":
-          todos.remove(frame.sessionId, frame.todo, frame.id);
-          return;
-      }
-    } catch (e) {
-      if (e instanceof TodoError) return this.fail("bad_frame", e.message, frame.type, false, frame.id);
-      throw e;
-    }
-  }
-
   /** The typed Talk frames (PROTOCOL.md "Talk by text"). `talk.thread` makes this connection watch the thread. */
   private handleTalk(frame: Extract<ClientFrame, { type: "talk.thread" | "talk.history" | "talk.say" | "talk.agent" }>): void {
     const talk = this.d.talk;
@@ -1066,19 +1001,6 @@ export class Connection {
     }
   }
 
-  /** `table.read` (PROTOCOL.md "Tables", "Reading one"): a part of a table's file, or `bad_frame` with the request's `id`. */
-  private async handleTable(frame: Extract<ClientFrame, { type: "table.read" }>): Promise<void> {
-    const tables = this.d.tables;
-    if (!tables) return this.fail("bad_frame", "this daemon reads no tables", frame.type, false, frame.id);
-    try {
-      const part = await tables.part({ cwd: frame.cwd, group: frame.group, table: frame.table }, frame.part);
-      return this.send({ type: "table.part", id: frame.id, cwd: part.cwd, group: part.group, table: part.table, file: part.file, saved: part.saved, bytes: part.bytes, part: part.part, parts: part.parts, data: part.data.toString("base64") });
-    } catch (e) {
-      if (e instanceof TableError) return this.fail("bad_frame", e.message, frame.type, false, frame.id);
-      throw e;
-    }
-  }
-
   private stopWatchingTalk(): void {
     if (!this.watchesTalk) return;
     this.d.talk?.off("entry", this.onTalkEntry);
@@ -1088,7 +1010,7 @@ export class Connection {
   }
 
   /** The publish frames (PROTOCOL.md "Publishing"): answered with every link and the request's `id`; a refusal is `bad_frame` with it. */
-  private async handlePublish(frame: Extract<ClientFrame, { type: "publish.list" | "publish.canvas" | "publish.plan" | "publish.model" | "publish.table" | "publish.remove" }>): Promise<void> {
+  private async handlePublish(frame: Extract<ClientFrame, { type: "publish.list" | "publish.canvas" | "publish.plan" | "publish.model" | "publish.remove" }>): Promise<void> {
     const publish = this.d.publish;
     if (!publish) return this.fail("bad_frame", "this daemon publishes nothing", frame.type, false, frame.id);
     if (!this.watchesPublish) publish.on("changed", this.onPublished);
@@ -1099,7 +1021,6 @@ export class Connection {
         : frame.type === "publish.canvas" ? await publish.publishCanvas(pickOf(frame), frame.scope, frame.expiry, frame.newLink === true, frame.token)
         : frame.type === "publish.plan" ? await publish.publishPlan(frame.sessionId, frame.expiry, frame.newLink === true)
         : frame.type === "publish.model" ? await publish.publishModel(frame.cwd, frame.group, frame.model, frame.expiry, frame.newLink === true)
-        : frame.type === "publish.table" ? await publish.publishTable(frame.cwd, frame.group, frame.table, { columns: frame.columns, allColumns: frame.allColumns }, frame.expiry, frame.newLink === true)
         : await publish.remove(frame.token);
       this.send({ type: "published", id: frame.id, links });
     } catch (e) {
