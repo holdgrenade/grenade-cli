@@ -299,6 +299,8 @@ export interface ConnectionDeps {
   activity?: ActivityPort;
   /** A client pressed a key that interrupts (Esc or Ctrl-C): an interrupt fires no hook, so the transcript is read for it. */
   interrupted?(sessionId: string): void;
+  /** A client sent text and Return to a session: a `!` command gets its activity entry at once (PROTOCOL.md "Commands the user ran"). */
+  submitted?(sessionId: string, text: string): void;
   /** Past conversations to list, preview, resume and delete. Absent means this daemon has none (no `conversations: 1`). */
   conversations?: ConversationsPort;
   /** Ended sessions started again in their place (`session.resume`). Absent means this daemon starts none (no `resumeEnded: 1`). */
@@ -605,6 +607,7 @@ export class Connection {
           // Right after `session.resume` the agent is still starting: the prompt waits for its prompt box.
           await this.d.ended?.whenReady(frame.sessionId);
           await r.sendText(frame.sessionId, frame.text, frame.submit);
+          if (frame.submit) this.d.submitted?.(frame.sessionId, frame.text);
         };
         if (frame.id === undefined) return type();
         // With an id the phone may send it again after a dropped connection: type it once, answer every time.

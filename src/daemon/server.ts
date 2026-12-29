@@ -10,7 +10,7 @@ import { dirname, join, posix } from "node:path";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { networkInterfaces } from "node:os";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CONTROL_PORT, DEFAULT_PORT, PROMPT_HOOK_PATH, PairRequest, WS_PATH, activityEntriesIn, codexActivityEntriesIn, endsStopped, workingDirectoryIn, type ClientInfo, type DaemonFrame, type DaemonInfo, type SessionContext } from "@grenade/protocol";
+import { CONTROL_PORT, DEFAULT_PORT, PROMPT_HOOK_PATH, PairRequest, WS_PATH, activityEntriesIn, codexActivityEntriesIn, endsStopped, ranCommandOf, workingDirectoryIn, type ClientInfo, type DaemonFrame, type DaemonInfo, type SessionContext } from "@grenade/protocol";
 import { VERSION, defaultName, ensureDir, loadDaemonId, paths } from "../config.js";
 import { createLogger, type Logger } from "../log.js";
 import { startPoller, type Poller } from "../sessions/poller.js";
@@ -32,6 +32,7 @@ import { ActivityStore } from "../activity/activityStore.js";
 import { TranscriptReader } from "../activity/transcriptReader.js";
 import { CatchUp } from "../activity/catchUp.js";
 import { TranscriptFollower } from "../activity/follower.js";
+import { IdleWatch } from "../activity/idleWatch.js";
 import { AGENTS, agentInfo, agentList, learnAgent } from "../agents/agentCatalog.js";
 import { codexModelName, modelChoices, readCodexModels } from "../models/codexModels.js";
 import { effortFor, switchCodexModel } from "../models/codexModelSwitch.js";
@@ -405,7 +406,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
         activity.append(id, entries);
         return entries;
       }
-      const entries = activityEntriesIn(jsonl);
+      const entries = activityEntriesIn(jsonl, activity.runningOf(id));
       // A resumed session's copy repeats the whole history: it takes the place of what the store holds.
       if (fromStart && registry.get(id)?.resumedFrom !== undefined) activity.replace(id, entries);
       else activity.append(id, entries);
@@ -439,11 +440,41 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
   const follower = new TranscriptFollower({
     read: readActivity,
     size: async (path) => (await stat(path)).size,
-    isWorking: (id) => registry.get(id)?.status === "working",
+    // A `!` command runs without the session working: its output is followed all the same.
+    isWorking: (id) => registry.get(id)?.status === "working" || activity.runningOf(id) !== undefined,
   });
+  // A `!` command typed in the terminal fires no hook: look at the transcripts nobody follows.
+  const idleWatch = new IdleWatch({
+    sessions: () => registry.transcripts().filter(({ id }) => registry.get(id)?.agent === "claude" && registry.get(id)?.status !== "gone" && !follower.isFollowing(id)),
+    size: async (path) => (await stat(path)).size,
+    read: async (id, path) => {
+      await readActivity(id, path);
+      if (activity.runningOf(id)) follower.follow(id, path);
+    },
+  });
+  idleWatch.start();
+  /** A client sent `text` and Return: a `!` command to Claude Code at its prompt is shown at once, and followed. */
+  const submitted = (id: string, text: string) => {
+    const session = registry.get(id);
+    const command = ranCommandOf(text);
+    // While the agent works, Claude Code queues what is sent: the transcript says what became of it.
+    // Without a transcript (no hook has run yet) nothing would ever end the entry.
+    const path = registry.transcriptOf(id);
+    if (!command || !path || session?.agent !== "claude" || session.status === "working") return;
+    activity.noteRan(id, command, new Date().toISOString());
+    follower.follow(id, path);
+  };
   const interrupted = (id: string) => {
     const session = registry.get(id);
     const path = registry.transcriptOf(id);
+    // Esc ends a `!` command; Claude Code may write what it had printed. Read once more, then the entry has ended.
+    if (activity.runningOf(id)) {
+      setTimeout(() => {
+        const end = () => activity.endRunning(id);
+        if (path) readActivity(id, path).then(end, end);
+        else end();
+      }, 1500).unref?.();
+    }
     // A session that only waits for background tasks is at its prompt already: Esc stops nothing there.
     if (session?.agent === "claude" && session.status === "working" && !session.background && path) interruptCatchUp.start(id, path);
   };
@@ -990,6 +1021,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
       activity,
       changes,
       interrupted,
+      submitted,
       isValidToken: (t) => tokens.has(t),
       sealed: via.sealed,
       route: via.route,
@@ -1214,6 +1246,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<RunningDaem
       interruptCatchUp.stop();
       codexStopCatchUp.stop();
       follower.stop();
+      idleWatch.stop();
       await discovery?.stop();
       for (const c of wss.clients) c.close(1001, "daemon stopping");
       await Promise.all([closeServer(wss), closeServer(http), closeServer(control)]);

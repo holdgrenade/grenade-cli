@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { ACTIVITY_KEEP, STOPPED_TEXT, cutEntry, typedPromptText, type ActivityEntry, type ActivityFrame } from "@grenade/protocol";
+import { endRunning, runningIn, takeRan } from "./ranEntries.js";
 
 /**
  * How many hook prompts may wait for the transcript's copy at once: prompts sent while the agent works each wait
@@ -62,6 +63,16 @@ export class ActivityStore extends EventEmitter<ActivityEvents> {
       if (copy >= 0) entries = entries.filter((_, i) => i !== copy);
       if (entries.length === 0) return;
     }
+    // A command the user ran with `!`: its output ends the entry already shown, which a phone cannot do by itself.
+    const ran = takeRan(t.entries, entries);
+    if (ran.changed) {
+      const copies = takeCopies(t, ran.fresh);
+      t.entries = [...ran.held.filter((e) => !copies.includes(e)), ...ran.fresh].slice(-ACTIVITY_KEEP);
+      this.emit("activity", { type: "activity", sessionId: id, entries: t.entries, full: true });
+      return;
+    }
+    entries = ran.fresh;
+    if (entries.length === 0) return;
     const copied = takeCopies(t, entries);
     if (copied.length === 0) {
       t.entries = [...t.entries, ...entries].slice(-ACTIVITY_KEEP);
@@ -105,6 +116,8 @@ export class ActivityStore extends EventEmitter<ActivityEvents> {
     // A slash command, or something Claude Code wrote for the agent, is not the user talking.
     if (!text || text.startsWith("/")) return;
     const t = this.track(id);
+    // A prompt goes to the agent only once the command before it is over.
+    this.endRunning(id);
     const entry = this.cut(t, { kind: "asked", text, at });
     // The same hook from two places (the launch flags and an older copy in settings.json) is one prompt.
     const last = t.entries.at(-1);
@@ -112,6 +125,36 @@ export class ActivityStore extends EventEmitter<ActivityEvents> {
     t.pending = [...t.pending.filter((e) => t.entries.includes(e)), entry].slice(-PENDING_KEEP);
     t.entries = [...t.entries, entry].slice(-ACTIVITY_KEEP);
     this.emit("activity", { type: "activity", sessionId: id, entries: [entry] });
+  }
+
+  /** The command the user ran with `!` that has not ended (PROTOCOL.md "Commands the user ran"), if one runs. */
+  runningOf(id: string): ActivityEntry | undefined {
+    return runningIn(this.entriesOf(id));
+  }
+
+  /**
+   * The user sent a `!` command: its entry at once, running. The transcript's line for it is not added again
+   * (`takeRan`), and its output ends this entry.
+   */
+  noteRan(id: string, command: string, at: string): void {
+    const t = this.track(id);
+    if (runningIn(t.entries)?.text === command) return;
+    const entry = this.cut(t, { kind: "ran", text: command, at, running: true });
+    const before = endRunning(t.entries);
+    const changed = before !== t.entries;
+    t.entries = [...before, entry].slice(-ACTIVITY_KEEP);
+    if (changed) this.emit("activity", { type: "activity", sessionId: id, entries: t.entries, full: true });
+    else this.emit("activity", { type: "activity", sessionId: id, entries: [entry] });
+  }
+
+  /** Whatever command runs has ended without the transcript saying so (the user stopped it, or sent a prompt). */
+  endRunning(id: string): void {
+    const t = this.tracks.get(id);
+    if (!t) return;
+    const entries = endRunning(t.entries);
+    if (entries === t.entries) return;
+    t.entries = entries;
+    this.emit("activity", { type: "activity", sessionId: id, entries: t.entries, full: true });
   }
 
   /**
